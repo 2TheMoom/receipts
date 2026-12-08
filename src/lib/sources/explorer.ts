@@ -1,0 +1,138 @@
+import { fetchJson, throttled } from '../http.ts';
+import type { ChainConfig } from '../chains.ts';
+import type { ChainData, Tx, TokenMove } from '../types.ts';
+
+const ZERO = '0x0000000000000000000000000000000000000000';
+
+function endpoint(cfg: ChainConfig, params: Record<string, string | number>): { url: string; key: string; gap: number } {
+  const qs = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
+  if (cfg.source.kind === 'etherscan') {
+    const key = process.env.ETHERSCAN_API_KEY;
+    if (!key) throw new Error('ETHERSCAN_API_KEY is not set');
+    qs.set('chainid', String(cfg.id));
+    qs.set('apikey', key);
+    // Free tier: 5 calls/sec per key, shared across chains.
+    return { url: `https://api.etherscan.io/v2/api?${qs}`, key: 'etherscan', gap: 240 };
+  }
+  if (cfg.source.kind === 'blockscout') {
+    return { url: `${cfg.source.base}/api?${qs}`, key: 'blockscout:optimism', gap: 450 };
+  }
+  throw new Error(`${cfg.key} is not an explorer-backed chain`);
+}
+
+async function call(cfg: ChainConfig, params: Record<string, string | number>): Promise<any> {
+  const { url, key, gap } = endpoint(cfg, params);
+  return throttled(key, gap, () =>
+    fetchJson(url, {}, {
+      retries: 6,
+      retryOn: (b) => b && b.status === '0' && typeof b.result === 'string' && /rate limit|try again|timeout/i.test(b.result)
+    })
+  );
+}
+
+export async function blockAt(cfg: ChainConfig, ts: number): Promise<number> {
+  const b = await call(cfg, { module: 'block', action: 'getblocknobytime', timestamp: ts, closest: 'after' });
+  const n = Number(typeof b.result === 'object' ? b.result?.blockNumber : b.result);
+  if (!Number.isFinite(n)) throw new Error(`${cfg.label}: no block for ${ts}: ${JSON.stringify(b).slice(0, 160)}`);
+  return n;
+}
+
+/** Pages through an Etherscan-style account list (capped at 10k rows per window) by moving startblock forward. */
+async function listAll(cfg: ChainConfig, action: string, address: string, startblock: number): Promise<any[]> {
+  const rows: any[] = [];
+  const seen = new Set<string>();
+  let from = startblock;
+  for (let guard = 0; guard < 20; guard++) {
+    const r = await call(cfg, { module: 'account', action, address, startblock: from, endblock: 999999999, sort: 'asc', page: 1, offset: 10000 });
+    if (!Array.isArray(r.result)) {
+      if (r.status === '0' && /no (transactions|token transfers|records)/i.test(String(r.message) + String(r.result))) break;
+      if (action !== 'txlist') return rows; // optional lists: tolerate unsupported actions
+      throw new Error(`${cfg.label} ${action}: ${JSON.stringify(r).slice(0, 200)}`);
+    }
+    for (const row of r.result) {
+      const id = `${row.hash}:${row.logIndex ?? ''}:${row.tokenID ?? ''}:${row.contractAddress ?? ''}`;
+      if (!seen.has(id)) {
+        seen.add(id);
+        rows.push(row);
+      }
+    }
+    if (r.result.length < 10000) break;
+    from = Number(r.result[r.result.length - 1].blockNumber);
+  }
+  return rows;
+}
+
+export async function fetchExplorerChain(cfg: ChainConfig, address: string, start: number, end: number): Promise<ChainData> {
+  const me = address.toLowerCase();
+  const startBlock = await blockAt(cfg, start);
+  const inPeriod = (ts: number) => ts >= start && ts < end;
+
+  const raw = await listAll(cfg, 'txlist', me, startBlock);
+  const txs: Tx[] = raw
+    .filter((t) => String(t.from).toLowerCase() === me && inPeriod(Number(t.timeStamp)))
+    .map((t) => {
+      const input: string = t.input ?? '0x';
+      const fee = BigInt(t.gasUsed || 0) * BigInt(t.gasPrice || 0);
+      return {
+        chain: cfg.key,
+        hash: t.hash,
+        ts: Number(t.timeStamp),
+        to: t.to ? String(t.to).toLowerCase() : null,
+        valueWei: String(t.value ?? '0'),
+        feeWei: fee.toString(),
+        selector: input && input.length >= 10 ? input.slice(0, 10).toLowerCase() : null,
+        method: t.functionName ? String(t.functionName).split('(')[0] || null : null,
+        ok: String(t.isError) !== '1',
+        created: !t.to && t.contractAddress ? String(t.contractAddress).toLowerCase() : null
+      };
+    });
+
+  const moves: TokenMove[] = [];
+  const pushMoves = (rows: any[], kind: TokenMove['kind']) => {
+    for (const r of rows) {
+      const ts = Number(r.timeStamp);
+      if (!inPeriod(ts)) continue;
+      const from = String(r.from).toLowerCase();
+      const to = String(r.to).toLowerCase();
+      if (from !== me && to !== me) continue;
+      let amount = 1;
+      if (kind === 'erc20') {
+        const dec = Number(r.tokenDecimal || 18);
+        amount = Number(r.value) / 10 ** dec;
+      } else if (kind === 'erc1155') {
+        amount = Number(r.tokenValue || 1);
+      }
+      moves.push({
+        chain: cfg.key,
+        hash: r.hash,
+        ts,
+        token: String(r.contractAddress).toLowerCase(),
+        symbol: String(r.tokenSymbol || r.tokenName || '?'),
+        kind,
+        amount,
+        dir: to === me ? 'in' : 'out',
+        counterparty: to === me ? from : to,
+        mint: from === ZERO
+      });
+    }
+  };
+  pushMoves(await listAll(cfg, 'tokentx', me, startBlock), 'erc20');
+  pushMoves(await listAll(cfg, 'tokennfttx', me, startBlock), 'erc721');
+  pushMoves(await listAll(cfg, 'token1155tx', me, startBlock), 'erc1155');
+
+  // Native coin received inside contract calls (e.g. a swap that pays out ETH).
+  for (const r of await listAll(cfg, 'txlistinternal', me, startBlock)) {
+    const ts = Number(r.timeStamp);
+    if (!inPeriod(ts) || String(r.to).toLowerCase() !== me || String(r.isError) === '1') continue;
+    moves.push({ chain: cfg.key, hash: r.hash, ts, token: 'native', symbol: cfg.native, kind: 'erc20', amount: Number(r.value) / 1e18, dir: 'in', counterparty: String(r.from).toLowerCase(), mint: false });
+  }
+
+  return {
+    chain: cfg.key,
+    signedCount: txs.length,
+    txs,
+    moves,
+    source: cfg.source.kind === 'etherscan' ? 'Etherscan' : 'Blockscout',
+    partial: false
+  };
+}

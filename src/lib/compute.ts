@@ -1,0 +1,311 @@
+import { CHAINS, chainByKey } from './chains.ts';
+import { labelFor, curated, SELECTORS, type Label } from './labels.ts';
+import { STABLES } from './prices.ts';
+import { mapLimit } from './http.ts';
+import type { ChainData, ChainKey, ReceiptData, Tx, TokenMove } from './types.ts';
+
+type Prices = { usd(sym: 'ETH' | 'POL', ts: number): number };
+
+const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+const DAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
+const dayKey = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 10);
+const fmtDate = (ts: number) => {
+  const d = new Date(ts * 1000);
+  return `${String(d.getUTCDate()).padStart(2, '0')} ${MON[d.getUTCMonth()]}`;
+};
+const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+const fmtAmt = (n: number) => (n >= 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: 0 }) : n >= 1 ? n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(Number(n.toPrecision(2))));
+
+export async function compute(
+  address: string,
+  name: string | null,
+  chains: ChainData[],
+  failed: ChainKey[],
+  prices: Prices,
+  period: { from: number; to: number },
+  onStep?: (s: string) => void
+): Promise<ReceiptData> {
+  const txs: Tx[] = chains.flatMap((c) => c.txs).sort((a, b) => a.ts - b.ts);
+  const moves: TokenMove[] = chains.flatMap((c) => c.moves);
+  const movesByHash = new Map<string, TokenMove[]>();
+  for (const m of moves) movesByHash.set(`${m.chain}:${m.hash}`, [...(movesByHash.get(`${m.chain}:${m.hash}`) ?? []), m]);
+  const nativeOf = (c: ChainKey) => chainByKey(c).native;
+  const weiToUsd = (wei: string, c: ChainKey, ts: number) => (Number(BigInt(wei)) / 1e18) * prices.usd(nativeOf(c), ts);
+
+  // ---- labels for every contract the wallet called ----
+  onStep?.('naming the contracts you used');
+  const tokenSet = new Set(moves.filter((m) => m.token !== 'native').map((m) => `${m.chain}:${m.token}`));
+  const targets = new Map<string, { chain: ChainKey; addr: string; plain: boolean }>();
+  for (const t of txs) {
+    if (!t.to) continue;
+    const k = `${t.chain}:${t.to}`;
+    const prev = targets.get(k);
+    targets.set(k, { chain: t.chain, addr: t.to, plain: (prev ? prev.plain : true) && !t.selector });
+  }
+  const labels = new Map<string, Label | null>();
+  await mapLimit([...targets.entries()], 4, async ([k, v]) => {
+    if (tokenSet.has(k)) {
+      const sym = moves.find((m) => `${m.chain}:${m.token}` === k)?.symbol ?? 'token';
+      labels.set(k, { name: sym, kind: 'Token', source: 'token transfers' });
+      return;
+    }
+    // Plain sends go to people, not apps: only label them when the address is a known bridge deposit address.
+    labels.set(k, v.plain ? curated(v.chain, v.addr) : await labelFor(v.chain, v.addr));
+  });
+  const me = address.toLowerCase();
+  const SELF: Label = { name: 'Your smart account', kind: 'Wallet', source: 'self call (EIP-7702)' };
+  const direct = (t: Tx): Label | null => (!t.to ? null : t.to === me ? SELF : labels.get(`${t.chain}:${t.to}`) ?? null);
+
+  // Smart-account batches, Permit2 and 4337 calls hide the real app: look at where the money went instead.
+  const PASS = new Set(['Wallet', 'Infra']);
+  const ZERO = '0x0000000000000000000000000000000000000000';
+  const opaque = txs.filter((t) => t.selector && (!direct(t) || PASS.has(direct(t)!.kind)));
+  const cpFreq = new Map<string, number>();
+  for (const t of opaque)
+    for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
+      if (m.counterparty === me || m.counterparty === ZERO || tokenSet.has(`${m.chain}:${m.counterparty}`)) continue;
+      const k = `${m.chain}:${m.counterparty}`;
+      cpFreq.set(k, (cpFreq.get(k) ?? 0) + 1);
+    }
+  const cpLabels = new Map<string, Label | null>();
+  await mapLimit([...cpFreq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 80), 4, async ([k]) => {
+    const [chain, addr] = k.split(':') as [ChainKey, string];
+    cpLabels.set(k, labels.get(k) ?? (await labelFor(chain, addr)));
+  });
+  const effective = new Map<string, Label>();
+  for (const t of opaque) {
+    for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
+      const l = cpLabels.get(`${m.chain}:${m.counterparty}`);
+      if (l && !['Token', 'Infra', 'Wallet'].includes(l.kind)) {
+        effective.set(`${t.chain}:${t.hash}`, l);
+        break;
+      }
+    }
+  }
+  // Aggregators like LI.FI both bridge and swap: tokens coming back on the same chain means it was a swap.
+  const swappedBack = (t: Tx) => (movesByHash.get(`${t.chain}:${t.hash}`) ?? []).some((m) => m.dir === 'in' && m.kind === 'erc20' && m.token !== 'native' && m.amount > 0);
+  const labelOf = (t: Tx): Label | null => {
+    const l = effective.get(`${t.chain}:${t.hash}`) ?? direct(t);
+    return l && l.kind === 'Bridge' && swappedBack(t) ? { ...l, kind: 'DEX' } : l;
+  };
+  const signed = new Set(txs.map((t) => `${t.chain}:${t.hash}`));
+
+  const describe = (t: Tx): string => {
+    const l = labelOf(t);
+    const sel = t.selector ? SELECTORS[t.selector] : null;
+    if (t.created) return 'Deployed a contract';
+    if (!t.selector) return l?.kind === 'Bridge' ? 'Bridged' : 'Sent';
+    if (l?.kind === 'Bridge') return 'Bridged';
+    if (sel === 'approve' || sel === 'setApprovalForAll') return 'Approved';
+    if (l?.kind === 'DEX' || sel === 'swap') return 'Swapped';
+    if (l?.kind === 'Token' && sel === 'transfer') return 'Sent';
+    if (l?.kind === 'NFT') return 'Minted or traded';
+    if (l?.kind === 'Lending') return 'Lent or borrowed';
+    if (sel === 'wrap') return 'Wrapped';
+    const ms = movesByHash.get(`${t.chain}:${t.hash}`) ?? [];
+    const outs = ms.some((m) => m.dir === 'out') || BigInt(t.valueWei) > 0n;
+    const ins = ms.some((m) => m.dir === 'in');
+    if (outs && ins) return 'Swapped';
+    if (ins) return ms.some((m) => m.mint && m.kind !== 'erc20') ? 'Minted' : 'Claimed';
+    if (outs) return 'Sent';
+    const m = t.method || sel;
+    return m ? m.charAt(0).toUpperCase() + m.slice(1) : 'Called a contract';
+  };
+
+  // ---- 01 first tx ----
+  const f = txs[0];
+  let firstTx: ReceiptData['firstTx'] = null;
+  if (f) {
+    const ms = movesByHash.get(`${f.chain}:${f.hash}`) ?? [];
+    const outs = ms.filter((m) => m.dir === 'out');
+    const ins = ms.filter((m) => m.dir === 'in');
+    const nat = Number(BigInt(f.valueWei)) / 1e18;
+    const paidParts = [...(nat > 0 ? [`${fmtAmt(nat)} ${nativeOf(f.chain)}`] : []), ...outs.filter((m) => m.token !== 'native').map((m) => (m.kind === 'erc20' ? `${fmtAmt(m.amount)} ${m.symbol}` : `${m.symbol} NFT`))];
+    const gotParts = ins.map((m) => (m.kind === 'erc20' ? `${fmtAmt(m.amount)} ${m.symbol}` : `${m.symbol} NFT`));
+    const l = labelOf(f);
+    firstTx = {
+      chain: f.chain,
+      hash: f.hash,
+      ts: f.ts,
+      action: describe(f),
+      via: l ? l.name : f.to ? short(f.to) : null,
+      paid: paidParts.length ? paidParts.slice(0, 2).join(' + ') : null,
+      got: gotParts.length ? gotParts.slice(0, 2).join(' + ') : null,
+      feeUsd: weiToUsd(f.feeWei, f.chain, f.ts),
+      explorerUrl: chainByKey(f.chain).explorer + f.hash
+    };
+  }
+
+  // ---- 02 volume ----
+  const total = chains.reduce((s, c) => s + c.signedCount, 0);
+  const endTs = Math.min(period.to, Math.floor(Date.now() / 1000));
+  const daysElapsed = Math.max(1, (endTs - period.from) / 86400);
+  const perDayMap = new Map<string, number>();
+  for (const t of txs) perDayMap.set(dayKey(t.ts), (perDayMap.get(dayKey(t.ts)) ?? 0) + 1);
+  const busiest = [...perDayMap.entries()].sort((a, b) => b[1] - a[1])[0];
+  const byChain = CHAINS.map((c) => ({ chain: c.key, label: c.label, count: chains.find((d) => d.chain === c.key)?.signedCount ?? 0 }))
+    .filter((c) => c.count > 0)
+    .sort((a, b) => b.count - a.count);
+
+  // ---- 03 gas ----
+  const feeUsd = txs.map((t) => ({ t, usd: weiToUsd(t.feeWei, t.chain, t.ts) }));
+  const gasBy = CHAINS.map((c) => {
+    const rows = feeUsd.filter((x) => x.t.chain === c.key);
+    return { chain: c.key, label: c.label, usd: rows.reduce((s, x) => s + x.usd, 0), txs: rows.length };
+  })
+    .filter((g) => g.txs > 0)
+    .sort((a, b) => b.usd - a.usd);
+  const paid = feeUsd.filter((x) => x.usd > 0).sort((a, b) => b.usd - a.usd);
+  const asGas = (x?: { t: Tx; usd: number }) => (x ? { usd: x.usd, chain: x.t.chain, date: fmtDate(x.t.ts), hash: x.t.hash } : null);
+
+  // ---- 04 dapps / 05 bridges ----
+  const appCounts = new Map<string, { name: string; kind: string; count: number; chains: Set<ChainKey> }>();
+  let unnamedTxs = 0;
+  for (const t of txs) {
+    const l = labelOf(t);
+    if (!t.to || !t.selector) continue; // plain sends are not dapp use
+    if (l && ['Token', 'Infra', 'Wallet', 'Bridge'].includes(l.kind)) continue;
+    if (!l) {
+      unnamedTxs++;
+      continue;
+    }
+    const e = appCounts.get(l.name) ?? { name: l.name, kind: l.kind, count: 0, chains: new Set<ChainKey>() };
+    e.count++;
+    e.chains.add(t.chain);
+    appCounts.set(l.name, e);
+  }
+  const rankedApps = [...appCounts.values()].sort((a, b) => b.count - a.count);
+  const dapps = rankedApps.slice(0, 5).map((a) => ({ name: a.name, kind: a.kind, count: a.count, chains: [...a.chains] }));
+  const rest = rankedApps.slice(5);
+
+  const valueUsdOfTx = (t: Tx) => {
+    let usd = weiToUsd(t.valueWei, t.chain, t.ts);
+    for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
+      if (m.dir !== 'out' || m.kind !== 'erc20' || m.token === 'native') continue;
+      const sym = m.symbol.toUpperCase();
+      if (STABLES.has(sym)) usd += m.amount;
+      else if (sym === 'WETH' || sym === 'ETH') usd += m.amount * prices.usd('ETH', t.ts);
+    }
+    return usd;
+  };
+  const bridgeTxs = txs.filter((t) => labelOf(t)?.kind === 'Bridge' && t.ok);
+  const bridgeMap = new Map<string, { name: string; trips: number; usd: number }>();
+  for (const t of bridgeTxs) {
+    const name = labelOf(t)!.name;
+    const e = bridgeMap.get(name) ?? { name, trips: 0, usd: 0 };
+    e.trips++;
+    e.usd += valueUsdOfTx(t);
+    bridgeMap.set(name, e);
+  }
+  const bridges = [...bridgeMap.values()].sort((a, b) => b.trips - a.trips || b.usd - a.usd).slice(0, 5);
+
+  // Destination guess: the first incoming value on another chain within 30 minutes of the bridge tx.
+  const incoming = moves.filter((m) => m.dir === 'in' && m.kind === 'erc20').sort((a, b) => a.ts - b.ts);
+  const routes = new Map<string, number>();
+  for (const t of bridgeTxs) {
+    const dest = incoming.find((m) => m.chain !== t.chain && m.ts >= t.ts && m.ts <= t.ts + 1800);
+    if (!dest) continue;
+    const k = `${chainByKey(t.chain).label}→${chainByKey(dest.chain).label}`;
+    routes.set(k, (routes.get(k) ?? 0) + 1);
+  }
+  const fav = [...routes.entries()].sort((a, b) => b[1] - a[1])[0];
+
+  // ---- 06 rhythm ----
+  const monthCounts = new Array(12).fill(0);
+  const wd = new Array(7).fill(0);
+  const hr = new Array(24).fill(0);
+  for (const t of txs) {
+    const d = new Date(t.ts * 1000);
+    monthCounts[d.getUTCMonth()]++;
+    wd[d.getUTCDay()]++;
+    hr[d.getUTCHours()]++;
+  }
+  const loudest = monthCounts.reduce((bi, v, i, arr) => (v > arr[bi] ? i : bi), 0);
+  const night = hr.slice(0, 5).reduce((s, v) => s + v, 0);
+
+  // ---- 07 biggests ----
+  let big: ReceiptData['biggests']['biggestMove'] = null;
+  for (const t of txs) {
+    if (!t.ok) continue;
+    const nat = Number(BigInt(t.valueWei)) / 1e18;
+    const candidates: { usd: number; label: string }[] = [];
+    if (nat > 0) candidates.push({ usd: nat * prices.usd(nativeOf(t.chain), t.ts), label: `${fmtAmt(nat)} ${nativeOf(t.chain)}` });
+    for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
+      if (m.dir === 'out' && m.kind === 'erc20' && STABLES.has(m.symbol.toUpperCase())) candidates.push({ usd: m.amount, label: `${fmtAmt(m.amount)} ${m.symbol}` });
+    }
+    for (const c of candidates) {
+      if (!big || c.usd > big.usd) {
+        const l = labelOf(t);
+        const verb = describe(t);
+        big = { usd: c.usd, label: c.label, detail: `${verb}${l ? ` via ${l.name}` : ''} on ${chainByKey(t.chain).label}`, date: fmtDate(t.ts), hash: t.hash, chain: t.chain };
+      }
+    }
+  }
+  // Only count tokens and mints from txs the wallet signed: airdropped spam doesn't count.
+  const own = moves.filter((m) => signed.has(`${m.chain}:${m.hash}`));
+  const tokensTouched = new Set(own.filter((m) => m.kind === 'erc20' && m.token !== 'native').map((m) => `${m.chain}:${m.token}`)).size;
+  const nftsMinted = own.filter((m) => m.mint && m.dir === 'in' && m.kind !== 'erc20').reduce((s, m) => s + m.amount, 0);
+  const contractsDeployed = txs.filter((t) => t.created).length;
+  const days = [...perDayMap.keys()].sort();
+  let streak = 0, best = 0, prev = '';
+  for (const d of days) {
+    const cont = prev && (Date.parse(d) - Date.parse(prev)) / 86400000 === 1;
+    streak = cont ? streak + 1 : 1;
+    best = Math.max(best, streak);
+    prev = d;
+  }
+
+  // ---- 08 type ----
+  const chainsActive = byChain.length;
+  const dexTxs = txs.filter((t) => labelOf(t)?.kind === 'DEX').length;
+  const detailed = txs.length || 1;
+  const perActiveDay = txs.length / Math.max(1, days.length);
+  const trips = bridgeTxs.length;
+  const nightShare = night / detailed;
+  let type: ReceiptData['type'];
+  if (trips >= 15 && chainsActive >= 3)
+    type = { name: 'BRIDGE HOPPER', blurb: 'Liquidity follows you. You never stayed on one chain long enough to get comfortable.', facts: [{ label: 'CROSSINGS', value: String(trips) }, { label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }, { label: 'TOP BRIDGE', value: bridges[0]?.name ?? '-' }] };
+  else if (contractsDeployed >= 3)
+    type = { name: 'BUILDER', blurb: 'You shipped. Other people interact with your contracts now.', facts: [{ label: 'CONTRACTS DEPLOYED', value: String(contractsDeployed) }, { label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
+  else if (nftsMinted >= 25)
+    type = { name: 'COLLECTOR', blurb: 'If it was mintable, you minted it. Your wallet is a gallery.', facts: [{ label: 'NFTS MINTED', value: String(nftsMinted) }, { label: 'TOKENS TOUCHED', value: String(tokensTouched) }, { label: 'ACTIVE DAYS', value: String(days.length) }] };
+  else if (nightShare >= 0.4)
+    type = { name: 'NIGHT OWL', blurb: 'The chain never sleeps and neither do you. Most of your moves land after midnight UTC.', facts: [{ label: 'NIGHT SHARE', value: `${Math.round(nightShare * 100)}%` }, { label: 'BUSIEST HOUR', value: `${String(hr.indexOf(Math.max(...hr))).padStart(2, '0')}:00 UTC` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
+  else if (dexTxs / detailed >= 0.4)
+    type = { name: 'DEGEN', blurb: 'Swap, swap, swap. You treated the DEX like a group chat.', facts: [{ label: 'SWAPS', value: String(dexTxs) }, { label: 'TOP DAPP', value: dapps[0]?.name ?? '-' }, { label: 'TOKENS TOUCHED', value: String(tokensTouched) }] };
+  else if (perActiveDay >= 6)
+    type = { name: 'FARMER', blurb: 'Many small moves, every day, like clockwork. Someone is chasing points.', facts: [{ label: 'TXS PER ACTIVE DAY', value: perActiveDay.toFixed(1) }, { label: 'LONGEST STREAK', value: `${best} days` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
+  else if (total < 40)
+    type = { name: 'HOLDER', blurb: 'Few moves, all deliberate. You let your bags do the work.', facts: [{ label: 'TXS SIGNED', value: String(total) }, { label: 'ACTIVE DAYS', value: String(days.length) }, { label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }] };
+  else
+    type = { name: 'TOURIST', blurb: 'A bit of everything, everywhere. You came to look around and stayed.', facts: [{ label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }, { label: 'DAPPS USED', value: String(rankedApps.length) }, { label: 'ACTIVE DAYS', value: String(days.length) }] };
+
+  return {
+    version: 1,
+    address,
+    name,
+    period,
+    generatedAt: Math.floor(Date.now() / 1000),
+    coverage: CHAINS.map((c) => {
+      const d = chains.find((x) => x.chain === c.key);
+      return { chain: c.key, signed: d?.signedCount ?? 0, detailed: d?.txs.length ?? 0, source: d?.source ?? '-', partial: d?.partial ?? false, failed: failed.includes(c.key) || undefined };
+    }),
+    firstTx,
+    volume: { total, perDay: total / daysElapsed, byChain, busiestDay: busiest ? { date: fmtDate(Date.parse(busiest[0]) / 1000), count: busiest[1] } : null },
+    gas: { totalUsd: gasBy.reduce((s, g) => s + g.usd, 0), byChain: gasBy, priciest: asGas(paid[0]), cheapest: asGas(paid[paid.length - 1]) },
+    dapps,
+    otherDapps: { count: rest.length, txs: rest.reduce((s, a) => s + a.count, 0) + unnamedTxs },
+    bridges,
+    bridgeTotals: { trips, usd: bridgeTxs.reduce((s, t) => s + valueUsdOfTx(t), 0) },
+    favRoute: fav ? { from: fav[0].split('→')[0], to: fav[0].split('→')[1], count: fav[1] } : null,
+    rhythm: {
+      months: monthCounts.map((count, i) => ({ label: MON[i], count })),
+      loudestMonth: { label: ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'][loudest], count: monthCounts[loudest] },
+      busiestWeekday: DAYS[wd.indexOf(Math.max(...wd))],
+      busiestHour: hr.indexOf(Math.max(...hr)),
+      nightShare
+    },
+    biggests: { biggestMove: big, tokensTouched, nftsMinted, contractsDeployed, longestStreak: best, activeDays: days.length },
+    type
+  };
+}
