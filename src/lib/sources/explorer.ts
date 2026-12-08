@@ -24,7 +24,7 @@ async function call(cfg: ChainConfig, params: Record<string, string | number>): 
   const { url, key, gap } = endpoint(cfg, params);
   return throttled(key, gap, () =>
     fetchJson(url, {}, {
-      retries: 6,
+      retries: cfg.source.kind === 'blockscout' ? 1 : 5,
       retryOn: (b) => b && b.status === '0' && typeof b.result === 'string' && /rate limit|try again|timeout/i.test(b.result)
     })
   );

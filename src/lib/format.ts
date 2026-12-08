@@ -1,6 +1,7 @@
-import type { ChainKey, ReceiptData } from './types.ts';
+import type { ReceiptData } from './types.ts';
+import { chainLabel } from './chains.ts';
 
-export const CHAIN_LABEL: Record<ChainKey, string> = { ethereum: 'Ethereum', base: 'Base', arbitrum: 'Arbitrum', optimism: 'Optimism', polygon: 'Polygon' };
+export const CHAIN_LABEL = new Proxy({} as Record<string, string>, { get: (_t, k: string) => chainLabel(k) });
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const WD = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'];
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -43,10 +44,13 @@ export function summaryLines(d: ReceiptData): Summary[] {
 }
 
 export function coverageNote(d: ReceiptData): string | null {
+  const counted = d.coverage.reduce((n, c) => n + c.signed, 0);
+  const itemized = d.coverage.reduce((n, c) => n + c.detailed, 0);
+  const countOnly = d.coverage.filter((c) => !c.failed && c.signed > 0 && c.detailed === 0).map((c) => CHAIN_LABEL[c.chain]);
+  const failed = d.coverage.filter((c) => c.failed).map((c) => CHAIN_LABEL[c.chain]);
   const parts: string[] = [];
-  for (const c of d.coverage) {
-    if (c.failed) parts.push(`${CHAIN_LABEL[c.chain]} couldn't be read right now`);
-    else if (c.partial) parts.push(`${CHAIN_LABEL[c.chain]}: ${int(c.signed)} txs counted, ${int(c.detailed)} itemized`);
-  }
-  return parts.length ? parts.join(' · ') : null;
+  if (itemized < counted) parts.push(`${int(itemized)} of ${int(counted)} txs itemized`);
+  if (countOnly.length) parts.push(`count only: ${countOnly.join(", ")}`);
+  if (failed.length) parts.push(`couldn't read: ${failed.join(", ")}`);
+  return parts.length ? parts.join(" · ") : null;
 }

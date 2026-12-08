@@ -6,6 +6,8 @@ import { normalize } from 'viem/ens';
 import { CHAINS, PERIOD_END, PERIOD_START } from './chains.ts';
 import { fetchExplorerChain } from './sources/explorer.ts';
 import { fetchAlchemyChain } from './sources/alchemy.ts';
+import { fetchHyperCore } from './sources/hypercore.ts';
+import { mapLimit } from './http.ts';
 import { loadPrices } from './prices.ts';
 import { compute } from './compute.ts';
 import type { ChainData, ChainKey, Progress, ReceiptData } from './types.ts';
@@ -62,27 +64,45 @@ export async function buildReceipt(input: string, onProgress: (p: Progress) => v
     }
   }
 
-  const pricesP = loadPrices(PERIOD_START);
   const failed: ChainKey[] = [];
-  const results = await Promise.all(
-    CHAINS.map(async (cfg): Promise<ChainData | null> => {
-      onProgress({ type: 'chain', chain: cfg.key, status: 'reading' });
-      try {
-        const d =
-          cfg.source.kind === 'alchemy'
-            ? await fetchAlchemyChain(cfg, address, PERIOD_START, PERIOD_END, (note) => onProgress({ type: 'chain', chain: cfg.key, status: 'reading', note }))
-            : await fetchExplorerChain(cfg, address, PERIOD_START, PERIOD_END);
-        onProgress({ type: 'chain', chain: cfg.key, status: 'done', count: d.signedCount });
-        return d;
-      } catch (e) {
-        failed.push(cfg.key);
-        onProgress({ type: 'chain', chain: cfg.key, status: 'failed', note: String((e as Error).message).slice(0, 140) });
-        return null;
+  const ALCHEMY_FALLBACK: Record<string, string> = { ethereum: 'eth-mainnet', arbitrum: 'arb-mainnet', polygon: 'polygon-mainnet' };
+  const readChain = async (cfg: (typeof CHAINS)[number]): Promise<ChainData | null> => {
+    onProgress({ type: 'chain', chain: cfg.key, status: 'reading' });
+    const note = (n: string) => onProgress({ type: 'chain', chain: cfg.key, status: 'reading', note: n });
+    try {
+      let d: ChainData;
+      if (cfg.source.kind === 'alchemy') d = await fetchAlchemyChain(cfg, address, PERIOD_START, PERIOD_END, note);
+      else {
+        try {
+          d = await fetchExplorerChain(cfg, address, PERIOD_START, PERIOD_END);
+        } catch (e) {
+          // Explorer down or rate-limited: fall back to Alchemy (exact count + transfers).
+          const slug = cfg.source.kind === 'blockscout' ? cfg.source.fallback : ALCHEMY_FALLBACK[cfg.key];
+          if (!slug) throw e;
+          note('explorer busy, using Alchemy');
+          d = await fetchAlchemyChain(cfg, address, PERIOD_START, PERIOD_END, note, { slug, transfers: true });
+        }
       }
-    })
-  );
-  const prices = await pricesP;
-  const data = await compute(address, name, results.filter(Boolean) as ChainData[], failed, prices, { from: PERIOD_START, to: PERIOD_END }, (label) =>
+      onProgress({ type: 'chain', chain: cfg.key, status: 'done', count: d.signedCount });
+      return d;
+    } catch (e) {
+      failed.push(cfg.key);
+      onProgress({ type: 'chain', chain: cfg.key, status: 'failed', note: String((e as Error).message).slice(0, 140) });
+      return null;
+    }
+  };
+  const explorerChains = CHAINS.filter((c) => c.source.kind !== 'alchemy');
+  const alchemyChains = CHAINS.filter((c) => c.source.kind === 'alchemy');
+  const [ex, al, hyperliquid] = await Promise.all([
+    Promise.all(explorerChains.map(readChain)),
+    mapLimit(alchemyChains, 8, readChain),
+    fetchHyperCore(address, PERIOD_START, PERIOD_END).catch(() => null)
+  ]);
+  if (hyperliquid) onProgress({ type: 'chain', chain: 'hyperliquid', status: 'done', count: hyperliquid.trades, note: 'trades' });
+  const results = [...ex, ...al].filter((d): d is ChainData => !!d && d.signedCount > 0);
+  onProgress({ type: 'step', label: 'pricing gas' });
+  const prices = await loadPrices(PERIOD_START, results.map((d) => d.chain));
+  const data = await compute(address, name, results, failed, prices, hyperliquid, CHAINS.length, { from: PERIOD_START, to: PERIOD_END }, (label) =>
     onProgress({ type: 'step', label })
   );
   if (!failed.length) writeCache(data);

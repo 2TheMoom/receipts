@@ -1,4 +1,4 @@
-export type ChainKey = 'ethereum' | 'base' | 'arbitrum' | 'optimism' | 'polygon';
+export type ChainKey = string;
 
 /** A transaction signed by the wallet (from === wallet). */
 export interface Tx {
@@ -93,4 +93,7 @@ export interface ReceiptData {
     activeDays: number;
   };
   type: { name: string; blurb: string; facts: { label: string; value: string }[] };
+  hyperliquid: null | { trades: number; volumeUsd: number; feesUsd: number; pnlUsd: number; transfers: number; topCoins: { coin: string; volumeUsd: number }[]; firstTs: number | null };
+  chainsActive: number;
+  chainsScanned: number;
 }

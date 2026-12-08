@@ -1,10 +1,9 @@
-import { CHAINS, chainByKey } from './chains.ts';
+import { chainByKey } from './chains.ts';
 import { labelFor, curated, SELECTORS, type Label } from './labels.ts';
-import { STABLES } from './prices.ts';
+import { STABLES, type Prices } from './prices.ts';
 import { mapLimit } from './http.ts';
 import type { ChainData, ChainKey, ReceiptData, Tx, TokenMove } from './types.ts';
 
-type Prices = { usd(sym: 'ETH' | 'POL', ts: number): number };
 
 const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
 const DAYS = ['SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'];
@@ -22,6 +21,8 @@ export async function compute(
   chains: ChainData[],
   failed: ChainKey[],
   prices: Prices,
+  hyperliquid: ReceiptData['hyperliquid'],
+  chainsScanned: number,
   period: { from: number; to: number },
   onStep?: (s: string) => void
 ): Promise<ReceiptData> {
@@ -30,7 +31,7 @@ export async function compute(
   const movesByHash = new Map<string, TokenMove[]>();
   for (const m of moves) movesByHash.set(`${m.chain}:${m.hash}`, [...(movesByHash.get(`${m.chain}:${m.hash}`) ?? []), m]);
   const nativeOf = (c: ChainKey) => chainByKey(c).native;
-  const weiToUsd = (wei: string, c: ChainKey, ts: number) => (Number(BigInt(wei)) / 1e18) * prices.usd(nativeOf(c), ts);
+  const weiToUsd = (wei: string, c: ChainKey, ts: number) => (Number(BigInt(wei)) / 1e18) * prices.usd(c, ts);
 
   // ---- labels for every contract the wallet called ----
   onStep?.('naming the contracts you used');
@@ -143,15 +144,15 @@ export async function compute(
   const perDayMap = new Map<string, number>();
   for (const t of txs) perDayMap.set(dayKey(t.ts), (perDayMap.get(dayKey(t.ts)) ?? 0) + 1);
   const busiest = [...perDayMap.entries()].sort((a, b) => b[1] - a[1])[0];
-  const byChain = CHAINS.map((c) => ({ chain: c.key, label: c.label, count: chains.find((d) => d.chain === c.key)?.signedCount ?? 0 }))
+  const byChain = chains.map((d) => ({ chain: d.chain, label: chainByKey(d.chain).label, count: d.signedCount }))
     .filter((c) => c.count > 0)
     .sort((a, b) => b.count - a.count);
 
   // ---- 03 gas ----
   const feeUsd = txs.map((t) => ({ t, usd: weiToUsd(t.feeWei, t.chain, t.ts) }));
-  const gasBy = CHAINS.map((c) => {
-    const rows = feeUsd.filter((x) => x.t.chain === c.key);
-    return { chain: c.key, label: c.label, usd: rows.reduce((s, x) => s + x.usd, 0), txs: rows.length };
+  const gasBy = chains.map((d) => {
+    const rows = feeUsd.filter((x) => x.t.chain === d.chain);
+    return { chain: d.chain, label: chainByKey(d.chain).label, usd: rows.reduce((s, x) => s + x.usd, 0), txs: rows.length };
   })
     .filter((g) => g.txs > 0)
     .sort((a, b) => b.usd - a.usd);
@@ -184,7 +185,7 @@ export async function compute(
       if (m.dir !== 'out' || m.kind !== 'erc20' || m.token === 'native') continue;
       const sym = m.symbol.toUpperCase();
       if (STABLES.has(sym)) usd += m.amount;
-      else if (sym === 'WETH' || sym === 'ETH') usd += m.amount * prices.usd('ETH', t.ts);
+      else if (sym === 'WETH' || sym === 'ETH') usd += m.amount * prices.eth(t.ts);
     }
     return usd;
   };
@@ -229,7 +230,7 @@ export async function compute(
     if (!t.ok) continue;
     const nat = Number(BigInt(t.valueWei)) / 1e18;
     const candidates: { usd: number; label: string }[] = [];
-    if (nat > 0) candidates.push({ usd: nat * prices.usd(nativeOf(t.chain), t.ts), label: `${fmtAmt(nat)} ${nativeOf(t.chain)}` });
+    if (nat > 0) candidates.push({ usd: nat * prices.usd(t.chain, t.ts), label: `${fmtAmt(nat)} ${nativeOf(t.chain)}` });
     for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
       if (m.dir === 'out' && m.kind === 'erc20' && STABLES.has(m.symbol.toUpperCase())) candidates.push({ usd: m.amount, label: `${fmtAmt(m.amount)} ${m.symbol}` });
     }
@@ -264,9 +265,9 @@ export async function compute(
   const nightShare = night / detailed;
   let type: ReceiptData['type'];
   if (trips >= 15 && chainsActive >= 3)
-    type = { name: 'BRIDGE HOPPER', blurb: 'Liquidity follows you. You never stayed on one chain long enough to get comfortable.', facts: [{ label: 'CROSSINGS', value: String(trips) }, { label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }, { label: 'TOP BRIDGE', value: bridges[0]?.name ?? '-' }] };
+    type = { name: 'BRIDGE HOPPER', blurb: 'Liquidity follows you. You never stayed on one chain long enough to get comfortable.', facts: [{ label: 'CROSSINGS', value: String(trips) }, { label: 'CHAINS ACTIVE', value: `${chainsActive}` }, { label: 'TOP BRIDGE', value: bridges[0]?.name ?? '-' }] };
   else if (contractsDeployed >= 3)
-    type = { name: 'BUILDER', blurb: 'You shipped. Other people interact with your contracts now.', facts: [{ label: 'CONTRACTS DEPLOYED', value: String(contractsDeployed) }, { label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
+    type = { name: 'BUILDER', blurb: 'You shipped. Other people interact with your contracts now.', facts: [{ label: 'CONTRACTS DEPLOYED', value: String(contractsDeployed) }, { label: 'CHAINS ACTIVE', value: `${chainsActive}` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
   else if (nftsMinted >= 25)
     type = { name: 'COLLECTOR', blurb: 'If it was mintable, you minted it. Your wallet is a gallery.', facts: [{ label: 'NFTS MINTED', value: String(nftsMinted) }, { label: 'TOKENS TOUCHED', value: String(tokensTouched) }, { label: 'ACTIVE DAYS', value: String(days.length) }] };
   else if (nightShare >= 0.4)
@@ -276,9 +277,9 @@ export async function compute(
   else if (perActiveDay >= 6)
     type = { name: 'FARMER', blurb: 'Many small moves, every day, like clockwork. Someone is chasing points.', facts: [{ label: 'TXS PER ACTIVE DAY', value: perActiveDay.toFixed(1) }, { label: 'LONGEST STREAK', value: `${best} days` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
   else if (total < 40)
-    type = { name: 'HOLDER', blurb: 'Few moves, all deliberate. You let your bags do the work.', facts: [{ label: 'TXS SIGNED', value: String(total) }, { label: 'ACTIVE DAYS', value: String(days.length) }, { label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }] };
+    type = { name: 'HOLDER', blurb: 'Few moves, all deliberate. You let your bags do the work.', facts: [{ label: 'TXS SIGNED', value: String(total) }, { label: 'ACTIVE DAYS', value: String(days.length) }, { label: 'CHAINS ACTIVE', value: `${chainsActive}` }] };
   else
-    type = { name: 'TOURIST', blurb: 'A bit of everything, everywhere. You came to look around and stayed.', facts: [{ label: 'CHAINS ACTIVE', value: `${chainsActive} of 5` }, { label: 'DAPPS USED', value: String(rankedApps.length) }, { label: 'ACTIVE DAYS', value: String(days.length) }] };
+    type = { name: 'TOURIST', blurb: 'A bit of everything, everywhere. You came to look around and stayed.', facts: [{ label: 'CHAINS ACTIVE', value: `${chainsActive}` }, { label: 'DAPPS USED', value: String(rankedApps.length) }, { label: 'ACTIVE DAYS', value: String(days.length) }] };
 
   return {
     version: 1,
@@ -286,10 +287,10 @@ export async function compute(
     name,
     period,
     generatedAt: Math.floor(Date.now() / 1000),
-    coverage: CHAINS.map((c) => {
-      const d = chains.find((x) => x.chain === c.key);
-      return { chain: c.key, signed: d?.signedCount ?? 0, detailed: d?.txs.length ?? 0, source: d?.source ?? '-', partial: d?.partial ?? false, failed: failed.includes(c.key) || undefined };
-    }),
+    coverage: [
+      ...chains.filter((d) => d.signedCount > 0).map((d) => ({ chain: d.chain, signed: d.signedCount, detailed: d.txs.length, source: d.source, partial: d.partial })),
+      ...failed.map((k) => ({ chain: k, signed: 0, detailed: 0, source: '-', partial: false, failed: true }))
+    ],
     firstTx,
     volume: { total, perDay: total / daysElapsed, byChain, busiestDay: busiest ? { date: fmtDate(Date.parse(busiest[0]) / 1000), count: busiest[1] } : null },
     gas: { totalUsd: gasBy.reduce((s, g) => s + g.usd, 0), byChain: gasBy, priciest: asGas(paid[0]), cheapest: asGas(paid[paid.length - 1]) },
@@ -306,6 +307,9 @@ export async function compute(
       nightShare
     },
     biggests: { biggestMove: big, tokensTouched, nftsMinted, contractsDeployed, longestStreak: best, activeDays: days.length },
-    type
+    type,
+    hyperliquid,
+    chainsActive,
+    chainsScanned
   };
 }

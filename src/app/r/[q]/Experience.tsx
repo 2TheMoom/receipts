@@ -2,17 +2,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Logo } from '../../Logo';
 import type { ChainKey, Progress, ReceiptData } from '@/lib/types.ts';
+import { CHAINS } from '@/lib/chains.ts';
 import { CHAIN_LABEL, coverageNote, dateLong, dateShort, displayName, int, intoYear, summaryLines, timeUtc, usd } from '@/lib/format.ts';
 
 type ChainState = { status: 'waiting' | 'reading' | 'done' | 'failed'; count?: number; note?: string };
-const ORDER: ChainKey[] = ['ethereum', 'base', 'arbitrum', 'optimism', 'polygon'];
+const NETWORKS = CHAINS.length;
 const RED = '#B3261E';
 const INK = '#1B1B19';
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 export function Experience({ q }: { q: string }) {
   const [phase, setPhase] = useState<'reading' | 'printing' | 'torn'>('reading');
-  const [chains, setChains] = useState<Record<ChainKey, ChainState>>(() => Object.fromEntries(ORDER.map((c) => [c, { status: 'waiting' }])) as any);
+  const [chains, setChains] = useState<Record<ChainKey, ChainState>>({});
   const [resolved, setResolved] = useState<{ address: string; name: string | null } | null>(null);
   const [stepLabel, setStepLabel] = useState<string | null>(null);
   const [data, setData] = useState<ReceiptData | null>(null);
@@ -41,7 +42,7 @@ export function Experience({ q }: { q: string }) {
             if (!line.trim()) continue;
             const msg = JSON.parse(line) as Progress | { type: 'result'; data: ReceiptData } | { type: 'error'; message: string };
             if (msg.type === 'resolve') setResolved({ address: msg.address, name: msg.name });
-            else if (msg.type === 'chain') setChains((s) => ({ ...s, [msg.chain]: { status: msg.status, count: msg.count ?? s[msg.chain].count, note: msg.note } }));
+            else if (msg.type === 'chain') setChains((s) => ({ ...s, [msg.chain]: { status: msg.status, count: msg.count ?? s[msg.chain]?.count, note: msg.note } }));
             else if (msg.type === 'step') setStepLabel(msg.label);
             else if (msg.type === 'result') {
               setData(msg.data);
@@ -95,24 +96,31 @@ export function Experience({ q }: { q: string }) {
 
             {!data && (
               <>
-                {ORDER.map((c) => {
-                  const s = chains[c];
-                  return (
-                    <div key={c} className="lead" style={{ fontSize: 13 }}>
-                      <span>{s.status === 'waiting' ? 'QUEUED' : 'READING'}</span>
+                {Object.entries(chains)
+                  .filter(([, s]) => (s.status === 'done' && (s.count ?? 0) > 0) || s.status === 'failed' || (s.status === 'reading' && s.note))
+                  .map(([c, s]) => (
+                    <div key={c} className="lead ink" style={{ fontSize: 13 }}>
                       <span>{CHAIN_LABEL[c].toUpperCase()}</span>
                       <span className="dots" />
                       <span style={{ fontWeight: 700, color: s.status === 'failed' ? RED : undefined }} className={s.status === 'reading' ? 'blink' : undefined}>
-                        {s.status === 'done' ? `${int(s.count ?? 0)} txs` : s.status === 'failed' ? 'SKIPPED' : s.status === 'reading' ? (s.note ? s.note.replace(/^reading /, '') : '...') : ''}
+                        {s.status === 'done' ? `${int(s.count ?? 0)} ${s.note === 'trades' ? 'trades' : 'txs'}` : s.status === 'failed' ? 'SKIPPED' : (s.note ?? '').replace(/^reading /, '')}
                       </span>
                     </div>
+                  ))}
+                {(() => {
+                  const scanned = Object.entries(chains).filter(([c, s]) => c !== 'hyperliquid' && (s.status === 'done' || s.status === 'failed')).length;
+                  return (
+                    <div className="lead" style={{ fontSize: 13 }}>
+                      <span className="muted">SCANNED</span><span className="dots" />
+                      <span className={scanned < NETWORKS ? 'blink' : undefined} style={{ fontWeight: 700 }}>{scanned} / {NETWORKS} NETWORKS</span>
+                    </div>
                   );
-                })}
+                })()}
                 <div className="dash" style={{ marginTop: 2 }} />
                 <div className="spot">
                   <span className="kicker">{error ? 'PAPER JAM' : 'WARMING UP'}</span>
                   <span className="big" style={{ fontSize: 30 }}>{error ? 'Could not print.' : stepLabel ? 'Adding it up…' : 'Reading the chain…'}</span>
-                  <span style={{ lineHeight: 1.6 }}>{error ?? (stepLabel ? `Now ${stepLabel}.` : 'Pulling every transaction you signed in 2026 from 5 chains. Big wallets take up to a minute.')}</span>
+                  <span style={{ lineHeight: 1.6 }}>{error ?? (stepLabel ? `Now ${stepLabel}.` : `Checking ${NETWORKS} networks and Hyperliquid for everything you signed in 2026. Busy wallets take a minute or two.`)}</span>
                 </div>
               </>
             )}
@@ -157,7 +165,7 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
       <div className="spot ink">
         <span className="kicker">READY TO PRINT</span>
         <span className="big">{displayName(d)}</span>
-        <span style={{ lineHeight: 1.6 }}>8 lines from {int(d.volume.total)} transactions on {d.volume.byChain.length} chains. Press the button on the printer.</span>
+        <span style={{ lineHeight: 1.6 }}>8 lines from {int(d.volume.total)} transactions on {d.chainsActive} chains{d.hyperliquid ? ', plus Hyperliquid' : ''}. Press the button on the printer.</span>
       </div>
     );
   if (step === 1) {
@@ -179,14 +187,16 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
       <div className="spot ink">
         <span className="kicker">LINE 02 · VOLUME</span>
         <span className="big">{int(d.volume.total)} txs</span>
-        {d.volume.byChain.map((c, i) => (
+        <span className="muted" style={{ fontSize: 13, marginTop: -4 }}>across {d.chainsActive} chains · about {d.volume.perDay.toFixed(1)} a day</span>
+        {d.volume.byChain.slice(0, 5).map((c, i) => (
           <div key={c.chain} className="bars">
             <span>{c.label}</span>
             <div style={{ height: 8, width: `${(c.count / maxChain) * 100}%`, minWidth: 2, background: i === 0 ? RED : INK }} />
             <span style={{ textAlign: 'right', fontWeight: 700 }}>{int(c.count)}</span>
           </div>
         ))}
-        <span className="muted" style={{ fontSize: 13 }}>About {d.volume.perDay.toFixed(1)} a day{d.volume.busiestDay ? ` · busiest ${d.volume.busiestDay.date} (${d.volume.busiestDay.count})` : ''}</span>
+        <MoreChains d={d} shown={5} />
+        {d.hyperliquid && <Hyper d={d} />}
       </div>
     );
   if (step === 3) {
@@ -199,7 +209,7 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
         <span className="big">{usd(d.gas.totalUsd)}</span>
         <span style={{ lineHeight: 1.6 }}>
           {top ? <>{top.label} ate <b>{usd(top.usd)}</b> of it.</> : null}{' '}
-          {busiest && busiestGas && busiest.chain !== top?.chain ? <>{busiest.label} carried {Math.round((busiest.count / d.volume.total) * 100)}% of your txs for just <b>{usd(busiestGas.usd)}</b>.</> : null}
+          {busiest && busiestGas && busiest.chain !== top?.chain && !d.coverage.find((c) => c.chain === busiest.chain)?.partial ? <>{busiest.label} carried {Math.round((busiest.count / d.volume.total) * 100)}% of your txs for just <b>{usd(busiestGas.usd)}</b>.</> : null}
         </span>
         {d.gas.priciest && <span className="muted" style={{ fontSize: 13 }}>Priciest tx {usd(d.gas.priciest.usd)} on {CHAIN_LABEL[d.gas.priciest.chain]}, {d.gas.priciest.date}</span>}
       </div>
@@ -284,6 +294,23 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
   );
 }
 
+function MoreChains({ d, shown }: { d: ReceiptData; shown: number }) {
+  const rest = d.volume.byChain.slice(shown);
+  if (!rest.length) return null;
+  const n = rest.reduce((s, c) => s + c.count, 0);
+  return <span className="muted" style={{ fontSize: 12, lineHeight: 1.5 }}>+ {rest.length} more chains, {int(n)} txs: {rest.map((c) => c.label).join(', ')}</span>;
+}
+
+function Hyper({ d }: { d: ReceiptData }) {
+  const h = d.hyperliquid!;
+  return (
+    <div className="lead" style={{ fontSize: 13 }}>
+      <span>HYPERLIQUID</span><span className="dots" />
+      <span style={{ fontWeight: 700 }}>{int(h.trades)} trades · {usd(h.volumeUsd)}</span>
+    </div>
+  );
+}
+
 function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onReprint: () => void }) {
   const [open, setOpen] = useState(0);
   const [copied, setCopied] = useState(false);
@@ -302,14 +329,20 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
       </>
     ) : <span>No txs in 2026 yet.</span>,
     <>
-      {d.volume.byChain.map((c, i) => (
-        <div key={c.chain} className="bars" style={{ gridTemplateColumns: '72px minmax(0,1fr) 44px' }}>
+      <span className="muted">{d.chainsActive} chains · about {d.volume.perDay.toFixed(1)} a day{d.volume.busiestDay ? ` · busiest ${d.volume.busiestDay.date}, ${d.volume.busiestDay.count} txs` : ''}</span>
+      {d.volume.byChain.slice(0, 8).map((c, i) => (
+        <div key={c.chain} className="bars" style={{ gridTemplateColumns: '84px minmax(0,1fr) 44px' }}>
           <span>{c.label}</span>
           <div style={{ height: 7, width: `${(c.count / maxChain) * 100}%`, minWidth: 2, background: i === 0 ? RED : INK }} />
           <span style={{ textAlign: 'right', fontWeight: 700 }}>{int(c.count)}</span>
         </div>
       ))}
-      <span className="muted">About {d.volume.perDay.toFixed(1)} a day{d.volume.busiestDay ? ` · busiest ${d.volume.busiestDay.date}, ${d.volume.busiestDay.count} txs` : ''}</span>
+      <MoreChains d={d} shown={8} />
+      {d.hyperliquid && (
+        <span>
+          <b>Hyperliquid:</b> {int(d.hyperliquid.trades)} trades, {usd(d.hyperliquid.volumeUsd)} volume{d.hyperliquid.topCoins[0] ? `, mostly ${d.hyperliquid.topCoins[0].coin}` : ''}.
+        </span>
+      )}
     </>,
     <>
       {d.gas.byChain.map((g) => <div key={g.chain} className="lead"><span>{g.label}</span><span className="dots" /><span>{usd(g.usd)}</span></div>)}

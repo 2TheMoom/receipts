@@ -184,10 +184,11 @@ async function lookupName(chain: ChainKey, addr: string): Promise<string | null>
   const id = chainByKey(chain).id;
   let name: string | null = null;
   try {
-    if (chain === 'base' || chain === 'optimism') name = await sourcifyName(id, addr);
-    else name = await etherscanName(id, addr);
+    const cfg = chainByKey(chain);
+    if (cfg.source.kind === 'etherscan') name = await etherscanName(id, addr);
+    else name = await sourcifyName(id, addr);
     // Many protocols deploy at the same address on every chain: borrow the name from a chain we can read.
-    if (!name && (chain === 'base' || chain === 'optimism')) name = (await etherscanName(1, addr)) ?? (await etherscanName(42161, addr));
+    if (!name && cfg.source.kind !== 'etherscan') name = (await etherscanName(1, addr)) ?? (await etherscanName(42161, addr));
     // Optimism's explorer has a tight hourly quota, so it is the last resort.
     if (!name && chain === 'optimism') name = await blockscoutName('https://explorer.optimism.io', addr);
   } catch {
@@ -213,19 +214,21 @@ function displayName(raw: string): string | null {
   return words.length ? words[words.length - 1] : null;
 }
 
-const PUBLIC_RPC: Record<ChainKey, string> = {
-  ethereum: 'https://ethereum-rpc.publicnode.com',
-  base: 'https://base-rpc.publicnode.com',
-  arbitrum: 'https://arbitrum-one-rpc.publicnode.com',
-  optimism: 'https://optimism-rpc.publicnode.com',
-  polygon: 'https://polygon-bor-rpc.publicnode.com'
-};
+const ALCHEMY_SLUG: Record<string, string> = { ethereum: 'eth-mainnet', arbitrum: 'arb-mainnet', polygon: 'polygon-mainnet', optimism: 'opt-mainnet' };
+function rpcFor(chain: ChainKey): string | null {
+  const key = process.env.ALCHEMY_API_KEY?.trim();
+  const src = chainByKey(chain).source;
+  const slug = src.kind === 'alchemy' ? src.slug : ALCHEMY_SLUG[chain];
+  return key && slug ? `https://${slug}.g.alchemy.com/v2/${key}` : null;
+}
 const IMPL_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
 
 /** EIP-1967 implementation address, for proxies whose explorer entry has no implementation name. */
 async function implementationOf(chain: ChainKey, addr: string): Promise<string | null> {
+  const url = rpcFor(chain);
+  if (!url) return null;
   const r: any = await throttled(`rpc:${chain}`, 60, () =>
-    fetchJson(PUBLIC_RPC[chain], { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getStorageAt', params: [addr, IMPL_SLOT, 'latest'] }) }, { retries: 2 })
+    fetchJson(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getStorageAt', params: [addr, IMPL_SLOT, 'latest'] }) }, { retries: 2 })
   ).catch(() => null);
   const word = r?.result;
   if (!word || /^0x0*$/.test(word)) return null;
