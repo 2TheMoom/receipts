@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Logo } from '../../Logo';
+import { Credit } from '../../Credit';
 import type { ChainKey, Progress, ReceiptData } from '@/lib/types.ts';
 import { EVM_CHAINS } from '@/lib/chains.ts';
 import { CHAIN_LABEL, coverageNote, dateLong, dateShort, displayName, int, intoYear, summaryLines, timeUtc, usd } from '@/lib/format.ts';
@@ -441,6 +442,7 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
             <button type="button" className="btn-line" onClick={async () => { await navigator.clipboard.writeText(pageUrl); setCopied(true); setTimeout(() => setCopied(false), 1600); }}>{copied ? 'Copied' : 'Copy link'}</button>
           </div>
         </div>
+        <div className="credit-row"><Credit /></div>
       </div>
     </div>
   );

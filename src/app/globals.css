@@ -102,3 +102,9 @@ b { font-weight: 700; }
 .chip:hover, .chip:focus-visible { background: var(--ink); color: var(--paper); }
 .chip.sm { min-height: 32px; padding: 0 12px; font-size: 12px; border-width: 1.5px; }
 .chip-row { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* builder credit */
+.credit { display: inline-flex; align-items: center; gap: 10px; min-height: 44px; padding: 4px 14px 4px 4px; border: 2px solid var(--ink); border-radius: 999px; background: var(--paper); color: var(--ink); text-decoration: none; font-size: 13px; }
+.credit img { width: 32px; height: 32px; border-radius: 50%; object-fit: cover; background: var(--inset); }
+.credit:hover, .credit:focus-visible { background: var(--ink); color: var(--paper); }
+.credit-row { display: flex; justify-content: center; padding: 8px 0 4px; }

@@ -2,6 +2,7 @@ import { fetchJson, throttled, mapLimit } from '../http.ts';
 import { setChainId, type ChainConfig } from '../chains.ts';
 import { kvOnce } from '../kv.ts';
 import { decodeEvents, keepLogs } from '../events.ts';
+import { baseSentTxs, cdpEnabled } from './cdp.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -227,8 +228,22 @@ export async function fetchAlchemyChain(
   });
 
   // Txs that moved no tokens (approvals, check-ins, failed calls) never show up in asset transfers.
-  // The nonce tells us exactly how many are missing and between which blocks: find just those.
-  // Off by default: Alchemy caps trace_filter at 100 blocks, which makes this too costly per wallet.
+  // On Base, Coinbase's free SQL API lists every tx by sender: read just the ones we haven't seen.
+  if (cfg.key === 'base' && cdpEnabled() && txs.length < signedCount) {
+    try {
+      onNote?.('finding silent txs (Coinbase SQL)');
+      const seen = new Set(txs.map((t) => t.hash.toLowerCase()));
+      const missing = (await baseSentTxs(me, start, end)).filter((r) => !seen.has(r.hash));
+      if (missing.length) {
+        const ts = new Map(missing.map((r) => [r.hash, r.ts]));
+        txs.push(...(await readTxs(slug, cfg, me, missing.map((r) => r.hash), ts, known, (done) => onNote?.(`silent txs ${done}/${missing.length}`))));
+      }
+    } catch (e) {
+      onNote?.(`silent txs skipped: ${String((e as Error).message).slice(0, 120)}`);
+    }
+  }
+  // Elsewhere the nonce tells us how many are missing and between which blocks; finding them needs trace_filter,
+  // which Alchemy caps at 100 blocks, so it is off by default (too costly per wallet).
   if (process.env.DEEP_SCAN === '1' && txs.length < signedCount) {
     try {
       const found = await fillNonceGaps(slug, me, startBlock, endBlock, n0, n1, known, (n) => onNote?.(`finding ${signedCount - txs.length - n} silent txs`));

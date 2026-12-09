@@ -1,5 +1,6 @@
 import { Logo } from './Logo';
 import { InsertForm } from './InsertForm';
+import { Credit } from './Credit';
 
 export default function Landing() {
   return (
@@ -83,9 +84,10 @@ export default function Landing() {
       </section>
 
       <footer className="footer">
-        <div className="wrap">
+        <div className="wrap" style={{ alignItems: 'center' }}>
+          <Credit />
           <span>Public onchain data only · Not financial or tax advice</span>
-          <span>Data: Etherscan, Alchemy, Blockscout, Hyperliquid, DefiLlama, Sourcify</span>
+          <span>Data: Etherscan, Alchemy, Blockscout, Coinbase, Hyperliquid, DefiLlama, Sourcify</span>
         </div>
       </footer>
     </div>
