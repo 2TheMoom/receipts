@@ -12,6 +12,7 @@ export interface Tx {
   method: string | null; // decoded method name when the source gives one
   ok: boolean;
   created: string | null; // deployed contract address
+  events?: import('./events.ts').TxEvent[]; // app/bridge facts decoded from logs
 }
 
 /** A token movement touching the wallet, from any tx (signed or not). */

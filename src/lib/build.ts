@@ -8,6 +8,7 @@ import { fetchAlchemyChain } from './sources/alchemy.ts';
 import { fetchHyperCore } from './sources/hypercore.ts';
 import { mapLimit } from './http.ts';
 import { kvGet, kvSet } from './kv.ts';
+import { attachEvents } from './rpc.ts';
 import { loadPrices } from './prices.ts';
 import { compute } from './compute.ts';
 import type { ChainData, ChainKey, Progress, ReceiptData } from './types.ts';
@@ -61,6 +62,7 @@ export async function buildReceipt(input: string, onProgress: (p: Progress) => v
       else {
         try {
           d = await fetchExplorerChain(cfg, address, PERIOD_START, PERIOD_END);
+          await attachEvents(cfg.key, d.txs);
         } catch (e) {
           // Explorer down or rate-limited: fall back to Alchemy (exact count + transfers).
           const slug = cfg.source.kind === 'blockscout' ? cfg.source.fallback : ALCHEMY_FALLBACK[cfg.key];

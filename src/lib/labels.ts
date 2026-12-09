@@ -264,7 +264,14 @@ const SOL_PROGRAMS: Record<string, Label> = {
 };
 
 export async function labelFor(chain: ChainKey, addr: string): Promise<Label | null> {
-  if (chain === 'solana') return SOL_PROGRAMS[addr] ?? null;
+  if (chain === 'solana') {
+    if (SOL_PROGRAMS[addr]) return SOL_PROGRAMS[addr];
+    const { solanaProgramName } = await import('./sources/solana.ts');
+    const n = await solanaProgramName(addr);
+    if (!n) return null;
+    if (/merkle|distributor|airdrop/i.test(n)) return { name: 'Airdrop claims', kind: 'Other', source: `idl: ${n}` };
+    return classify(n) ?? { name: n.replace(/_/g, ' ').replace(/w/g, (ch) => ch.toUpperCase()), kind: 'Other', source: `idl: ${n}` };
+  }
   const fixed = curated(chain, addr);
   if (fixed) return fixed;
   let raw = await lookupName(chain, addr);

@@ -16,16 +16,26 @@ function endpoint(cfg: ChainConfig, params: Record<string, string | number>): { 
     return { url: `https://api.etherscan.io/v2/api?${qs}`, key: 'etherscan', gap: 240 };
   }
   if (cfg.source.kind === 'blockscout') {
-    return { url: `${cfg.source.base}/api?${qs}`, key: `blockscout:${cfg.key}`, gap: 450 };
+    // With a free Blockscout key (dev.blockscout.com): the multichain API, 5 req/s and 100k credits/day.
+    // Free tier covers every chain except Base. Without a key: the chain's own explorer, which rate-limits hard.
+    const proKey = process.env.BLOCKSCOUT_API_KEY?.trim();
+    if (proKey) {
+      qs.set('chain_id', String(cfg.id));
+      qs.set('apikey', proKey);
+      return { url: `https://api.blockscout.com/v2/api?${qs}`, key: 'blockscout-pro', gap: 220 };
+    }
+    return { url: `${cfg.source.base}/api?${qs}`, key: `blockscout:${cfg.key}`, gap: 600 };
   }
   throw new Error(`${cfg.key} is not an explorer-backed chain`);
 }
 
 async function call(cfg: ChainConfig, params: Record<string, string | number>): Promise<any> {
   const { url, key, gap } = endpoint(cfg, params);
+  // Optimism has an Alchemy fallback, so fail fast there; Plume has none, so be patient.
+  const retries = cfg.source.kind === 'blockscout' ? (cfg.source.fallback ? 1 : 4) : 5;
   return throttled(key, gap, () =>
     fetchJson(url, {}, {
-      retries: cfg.source.kind === 'blockscout' ? 1 : 5,
+      retries,
       retryOn: (b) => b && b.status === '0' && typeof b.result === 'string' && /rate limit|try again|timeout/i.test(b.result)
     })
   );

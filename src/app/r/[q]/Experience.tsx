@@ -60,6 +60,7 @@ export function Experience({ q }: { q: string }) {
   if (phase === 'torn' && data) return <Torn data={data} q={q} onReprint={() => { setStep(0); setPhase('printing'); }} />;
 
   const who = data ? displayName(data) : resolved?.name ?? (resolved ? `${resolved.address.slice(0, 6)}…${resolved.address.slice(-4)}` : q);
+  const isSolana = /\.sol$/i.test(q) || (!!resolved && !resolved.address.startsWith('0x'));
   const lines = data ? summaryLines(data) : [];
   const printedCount = step === 9 ? 8 : Math.max(0, step - 1);
 
@@ -107,7 +108,7 @@ export function Experience({ q }: { q: string }) {
                       </span>
                     </div>
                   ))}
-                {(() => {
+                {!isSolana && (() => {
                   const scanned = Object.entries(chains).filter(([c, s]) => c !== 'hyperliquid' && (s.status === 'done' || s.status === 'failed')).length;
                   return (
                     <div className="lead" style={{ fontSize: 13 }}>
@@ -120,7 +121,7 @@ export function Experience({ q }: { q: string }) {
                 <div className="spot">
                   <span className="kicker">{error ? 'PAPER JAM' : 'WARMING UP'}</span>
                   <span className="big" style={{ fontSize: 30 }}>{error ? 'Could not print.' : stepLabel ? 'Adding it up…' : 'Reading the chain…'}</span>
-                  <span style={{ lineHeight: 1.6 }}>{error ?? (stepLabel ? `Now ${stepLabel}.` : `Checking ${NETWORKS} networks and Hyperliquid for everything you signed in 2026. Busy wallets take a minute or two.`)}</span>
+                  <span style={{ lineHeight: 1.6 }}>{error ?? (stepLabel ? `Now ${stepLabel}.` : isSolana ? 'Reading every Solana transaction you signed in 2026.' : `Checking ${NETWORKS} networks and Hyperliquid for everything you signed in 2026. Busy wallets take a minute or two.`)}</span>
                 </div>
               </>
             )}
@@ -239,7 +240,7 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
         {d.bridges.length > 0 && (
           <div className="rank-row muted" style={{ gridTemplateColumns: '26px minmax(0,1fr) 40px 72px', fontSize: 11 }}><span>#</span><span>BRIDGE</span><span style={{ textAlign: 'right' }}>TRIPS</span><span style={{ textAlign: 'right' }}>MOVED</span></div>
         )}
-        {d.bridges.map((b, i) => (
+        {d.bridges.slice(0, 5).map((b, i) => (
           <div key={b.name} className="rank-row" style={{ gridTemplateColumns: '26px minmax(0,1fr) 40px 72px' }}>
             <span style={{ fontWeight: 800, fontSize: 18, color: i === 0 ? RED : INK }}>{i + 1}</span>
             <span style={{ fontWeight: 700, fontSize: 15 }}>{b.name}</span>
@@ -381,7 +382,7 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
     </>,
     <>
       <span className="kicker" style={{ fontSize: 11 }}>TOP 5 BRIDGES · TRIPS · MOVED</span>
-      {d.bridges.map((b, i) => (
+      {d.bridges.slice(0, 5).map((b, i) => (
         <div key={b.name} className="rank-row" style={{ gridTemplateColumns: '20px minmax(0,1fr) 36px 66px' }}>
           <span style={{ fontWeight: 800, color: i === 0 ? RED : INK }}>{i + 1}</span><span style={{ fontWeight: 700 }}>{b.name}</span><span style={{ textAlign: 'right' }}>{int(b.trips)}</span><span style={{ textAlign: 'right', fontWeight: 700 }}>{usd(b.usd)}</span>
         </div>

@@ -21,7 +21,9 @@ const INFRA = new Set([
   'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',
   'MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr',
   'Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo',
-  'AddressLookupTab1e1111111111111111111111111'
+  'AddressLookupTab1e1111111111111111111111111',
+  'KeccakSecp256k11111111111111111111111111111',
+  'Ed25519SigVerify111111111111111111111111111'
 ]);
 
 const MINTS: Record<string, string> = {
@@ -118,4 +120,26 @@ export async function fetchSolana(address: string, start: number, end: number, o
   // Signed count: exact for what we read; beyond the cap, scale by the signed share we saw.
   const signedCount = partial ? Math.round(txs.length * (sigs.length / toRead.length)) : txs.length;
   return { chain: 'solana', signedCount, txs, moves, source: 'Alchemy (Solana)', partial };
+}
+
+/** Program name from its on-chain Anchor IDL (stored at createWithSeed(PDA([]), "anchor:idl")), cached forever. */
+export async function solanaProgramName(programId: string): Promise<string | null> {
+  const { kvOnce } = await import('../kv.ts');
+  return kvOnce(`solidl:${programId}`, async () => {
+    try {
+      const { PublicKey } = await import('@solana/web3.js');
+      const { inflateSync } = await import('node:zlib');
+      const pid = new PublicKey(programId);
+      const [base] = PublicKey.findProgramAddressSync([], pid);
+      const idl = await PublicKey.createWithSeed(base, 'anchor:idl', pid);
+      const r: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'getAccountInfo', params: [idl.toBase58(), { encoding: 'base64' }] });
+      const raw = r?.result?.value?.data?.[0];
+      if (!raw) return null;
+      const buf = Buffer.from(raw, 'base64');
+      const json = JSON.parse(inflateSync(buf.subarray(44, 44 + buf.readUInt32LE(40))).toString());
+      return (json.metadata?.name ?? json.name ?? null) as string | null;
+    } catch {
+      return null;
+    }
+  });
 }

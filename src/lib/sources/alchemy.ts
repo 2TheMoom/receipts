@@ -1,6 +1,7 @@
 import { fetchJson, throttled, mapLimit } from '../http.ts';
 import { setChainId, type ChainConfig } from '../chains.ts';
 import { kvOnce } from '../kv.ts';
+import { decodeEvents, keepLogs } from '../events.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -86,7 +87,8 @@ async function readTxs(
         selector: input.length >= 10 ? input.slice(0, 10).toLowerCase() : null,
         method: null,
         ok: rc.status === '0x1',
-        created: rc.contractAddress ? String(rc.contractAddress).toLowerCase() : null
+        created: rc.contractAddress ? String(rc.contractAddress).toLowerCase() : null,
+        events: decodeEvents(keepLogs(rc.logs))
       });
     });
     done += chunk.length;

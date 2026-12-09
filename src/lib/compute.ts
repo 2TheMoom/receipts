@@ -60,7 +60,9 @@ export async function compute(
   // Smart-account batches, Permit2 and 4337 calls hide the real app: look at where the money went instead.
   const PASS = new Set(['Wallet', 'Infra']);
   const ZERO = '0x0000000000000000000000000000000000000000';
-  const opaque = txs.filter((t) => t.selector && (!direct(t) || PASS.has(direct(t)!.kind)));
+  const TRANSFER = '0xa9059cbb';
+  // Also look through plain token transfers: sending USDC straight to a bridge deposit address is a bridge.
+  const opaque = txs.filter((t) => t.selector && (!direct(t) || PASS.has(direct(t)!.kind) || (direct(t)!.kind === 'Token' && t.selector === TRANSFER)));
   const cpFreq = new Map<string, number>();
   for (const t of opaque)
     for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
@@ -89,14 +91,33 @@ export async function compute(
     const l = effective.get(`${t.chain}:${t.hash}`) ?? direct(t);
     return l && l.kind === 'Bridge' && swappedBack(t) ? { ...l, kind: 'DEX' } : l;
   };
+  // Events beat addresses: LI.FI names the app that sent the tx (e.g. Jumper) and the bridge that carried it.
+  const lifiOf = (t: Tx) => t.events?.find((e) => e.kind === 'lifi-bridge' || e.kind === 'lifi-swap');
+  /** The app the wallet used (for top dapps). */
+  const appOf = (t: Tx): Label | null => {
+    const lifi = lifiOf(t);
+    if (lifi?.app) return { name: lifi.app, kind: lifi.kind === 'lifi-bridge' ? 'Bridge' : 'DEX', source: 'LI.FI event' };
+    return labelOf(t);
+  };
+  /** The bridge protocol that carried the funds, if this tx was a bridge. */
+  const bridgeOf = (t: Tx): string | null => {
+    const lifi = t.events?.find((e) => e.kind === 'lifi-bridge');
+    if (lifi?.bridge) return lifi.bridge;
+    if (lifiOf(t)) return null; // a LI.FI swap, not a bridge
+    const l = labelOf(t);
+    if (l?.kind === 'Bridge') return l.name;
+    const ev = t.events?.find((e) => e.kind === 'bridge');
+    return ev?.bridge && !swappedBack(t) ? ev.bridge : null;
+  };
   const signed = new Set(txs.map((t) => `${t.chain}:${t.hash}`));
 
   const describe = (t: Tx): string => {
     const l = labelOf(t);
     const sel = t.selector ? SELECTORS[t.selector] : null;
     if (t.created) return 'Deployed a contract';
-    if (!t.selector) return l?.kind === 'Bridge' ? 'Bridged' : 'Sent';
-    if (l?.kind === 'Bridge') return 'Bridged';
+    if (bridgeOf(t)) return 'Bridged';
+    if (!t.selector) return 'Sent';
+    if (lifiOf(t)?.kind === 'lifi-swap') return 'Swapped';
     if (sel === 'approve' || sel === 'setApprovalForAll') return 'Approved';
     if (l?.kind === 'DEX' || sel === 'swap') return 'Swapped';
     if (l?.kind === 'Token' && sel === 'transfer') return 'Sent';
@@ -123,13 +144,14 @@ export async function compute(
     const nat = Number(BigInt(f.valueWei)) / 1e18;
     const paidParts = [...(nat > 0 ? [`${fmtAmt(nat)} ${nativeOf(f.chain)}`] : []), ...outs.filter((m) => m.token !== 'native').map((m) => (m.kind === 'erc20' ? `${fmtAmt(m.amount)} ${m.symbol}` : `${m.symbol} NFT`))];
     const gotParts = ins.map((m) => (m.kind === 'erc20' ? `${fmtAmt(m.amount)} ${m.symbol}` : `${m.symbol} NFT`));
-    const l = labelOf(f);
+    const l = appOf(f);
+    const fb = bridgeOf(f);
     firstTx = {
       chain: f.chain,
       hash: f.hash,
       ts: f.ts,
       action: describe(f),
-      via: l ? l.name : f.to ? short(f.to) : null,
+      via: l ? (fb && fb !== l.name ? `${l.name} (${fb})` : l.name) : fb ?? (f.to ? short(f.to) : null),
       paid: paidParts.length ? paidParts.slice(0, 2).join(' + ') : null,
       got: gotParts.length ? gotParts.slice(0, 2).join(' + ') : null,
       feeUsd: weiToUsd(f.feeWei, f.chain, f.ts),
@@ -163,9 +185,10 @@ export async function compute(
   const appCounts = new Map<string, { name: string; kind: string; count: number; chains: Set<ChainKey> }>();
   let unnamedTxs = 0;
   for (const t of txs) {
-    const l = labelOf(t);
+    const l = appOf(t);
     if (!t.to || !t.selector) continue; // plain sends are not dapp use
-    if (l && ['Token', 'Infra', 'Wallet', 'Bridge'].includes(l.kind)) continue;
+    // Bridge protocols have their own list; an app that sent a bridge (e.g. Jumper) still counts as an app.
+    if (l && (['Token', 'Infra', 'Wallet'].includes(l.kind) || (l.kind === 'Bridge' && l.source !== 'LI.FI event'))) continue;
     if (!l) {
       unnamedTxs++;
       continue;
@@ -189,16 +212,16 @@ export async function compute(
     }
     return usd;
   };
-  const bridgeTxs = txs.filter((t) => labelOf(t)?.kind === 'Bridge' && t.ok);
+  const bridgeTxs = txs.filter((t) => t.ok && bridgeOf(t));
   const bridgeMap = new Map<string, { name: string; trips: number; usd: number }>();
   for (const t of bridgeTxs) {
-    const name = labelOf(t)!.name;
+    const name = bridgeOf(t)!;
     const e = bridgeMap.get(name) ?? { name, trips: 0, usd: 0 };
     e.trips++;
     e.usd += valueUsdOfTx(t);
     bridgeMap.set(name, e);
   }
-  const bridges = [...bridgeMap.values()].sort((a, b) => b.trips - a.trips || b.usd - a.usd).slice(0, 5);
+  const bridges = [...bridgeMap.values()].sort((a, b) => b.trips - a.trips || b.usd - a.usd).slice(0, 20);
 
   // Destination guess: the first incoming value on another chain within 30 minutes of the bridge tx.
   const incoming = moves.filter((m) => m.dir === 'in' && m.kind === 'erc20').sort((a, b) => a.ts - b.ts);
@@ -236,9 +259,11 @@ export async function compute(
     }
     for (const c of candidates) {
       if (!big || c.usd > big.usd) {
-        const l = labelOf(t);
+        const l = appOf(t);
+        const b = bridgeOf(t);
+        const via = l ? (b && b !== l.name ? `${l.name} (${b})` : l.name) : b;
         const verb = describe(t);
-        big = { usd: c.usd, label: c.label, detail: `${verb}${l ? ` via ${l.name}` : ''} on ${chainByKey(t.chain).label}`, date: fmtDate(t.ts), hash: t.hash, chain: t.chain };
+        big = { usd: c.usd, label: c.label, detail: `${verb}${via ? ` via ${via}` : ''} on ${chainByKey(t.chain).label}`, date: fmtDate(t.ts), hash: t.hash, chain: t.chain };
       }
     }
   }
@@ -258,7 +283,7 @@ export async function compute(
 
   // ---- 08 type ----
   const chainsActive = byChain.length;
-  const dexTxs = txs.filter((t) => labelOf(t)?.kind === 'DEX').length;
+  const dexTxs = txs.filter((t) => appOf(t)?.kind === 'DEX' && !bridgeOf(t)).length;
   const detailed = txs.length || 1;
   const perActiveDay = txs.length / Math.max(1, days.length);
   const trips = bridgeTxs.length;
