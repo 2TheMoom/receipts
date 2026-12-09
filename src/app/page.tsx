@@ -7,8 +7,8 @@ export default function Landing() {
       <header className="wrap top-bar">
         <a href="/" className="brand"><Logo size={30} /><span style={{ fontSize: 20 }}>receipts</span></a>
         <nav>
-          <a href="#items">Line items</a>
-          <a href="#how">How it works</a>
+          <a className="chip" href="#items">Line items</a>
+          <a className="chip" href="#how">How it works</a>
         </nav>
       </header>
 
@@ -27,7 +27,7 @@ export default function Landing() {
         <div className="tongue">
           <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', gap: 4 }}>
             <span style={{ fontWeight: 800, fontSize: 18, letterSpacing: 6 }}>RECEIPTS</span>
-            <span className="muted" style={{ fontSize: 12 }}>8 line items · 37 networks · 01 JAN to 31 DEC 2026</span>
+            <span className="muted" style={{ fontSize: 12 }}>8 line items · 38 networks · 01 JAN to 31 DEC 2026</span>
           </div>
           <div className="dash" />
           {['FIRST TX', 'TXS SIGNED', 'GAS PAID', 'TOP DAPP', 'TOP BRIDGE'].map((l) => (
@@ -67,7 +67,7 @@ export default function Landing() {
         <div className="how-grid">
           {[
             ['> insert', "Paste an ENS, Basename or 0x address. Yours or a friend's: chain data is public."],
-            ['> read', 'We check 37 EVM networks (Ethereum, Base, Arbitrum, BNB, Monad, Arc and more) plus Hyperliquid, priced at the time.'],
+            ['> read', 'We check 38 EVM networks (Ethereum, Base, Arbitrum, BNB, Monad, Plume, Arc and more), Hyperliquid and Solana, priced at the time.'],
             ['> print', 'Watch it print line by line, tear it off, and share it. Every line links to its tx.']
           ].map(([h, p]) => (
             <div key={h} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>

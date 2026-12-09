@@ -2,11 +2,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Logo } from '../../Logo';
 import type { ChainKey, Progress, ReceiptData } from '@/lib/types.ts';
-import { CHAINS } from '@/lib/chains.ts';
+import { EVM_CHAINS } from '@/lib/chains.ts';
 import { CHAIN_LABEL, coverageNote, dateLong, dateShort, displayName, int, intoYear, summaryLines, timeUtc, usd } from '@/lib/format.ts';
 
 type ChainState = { status: 'waiting' | 'reading' | 'done' | 'failed'; count?: number; note?: string };
-const NETWORKS = CHAINS.length;
+const NETWORKS = EVM_CHAINS.length;
 const RED = '#B3261E';
 const INK = '#1B1B19';
 const pad2 = (n: number) => String(n).padStart(2, '0');
@@ -82,7 +82,7 @@ export function Experience({ q }: { q: string }) {
     <div className="stage">
       <header className="stage-head">
         <a href="/" className="brand"><Logo /><span>receipts</span></a>
-        {data ? <button type="button" onClick={() => setPhase('torn')} style={{ background: 'none', border: 'none', fontSize: 14, textDecoration: 'underline', cursor: 'pointer', padding: '12px 0' }}>Skip to receipt</button> : <span className="muted" style={{ fontSize: 13 }}>read-only</span>}
+        {data ? <button type="button" className="chip" onClick={() => setPhase('torn')}>Skip to receipt</button> : <span className="chip sm" aria-label="Read-only: nothing to sign">read-only</span>}
       </header>
       <main className="stage-main">
         <div className="paper-window">
@@ -178,7 +178,7 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
         <span className="muted">{dateLong(f.ts)}</span>
         <span className="big">{timeUtc(f.ts)}</span>
         <span style={{ lineHeight: 1.6 }}>{intoYear(f.ts, d.period.from)} {what} on {CHAIN_LABEL[f.chain]}{f.via ? <>, via <b>{f.via}</b></> : null}.</span>
-        <a href={f.explorerUrl} target="_blank" rel="noreferrer" style={{ fontSize: 13, padding: '6px 0' }}>View tx {f.hash.slice(0, 6)}…{f.hash.slice(-4)}</a>
+        <a className="chip sm" style={{ alignSelf: 'flex-start' }} href={f.explorerUrl} target="_blank" rel="noreferrer">View tx {f.hash.slice(0, 6)}…{f.hash.slice(-4)}</a>
       </div>
     );
   }
@@ -314,6 +314,28 @@ function Hyper({ d }: { d: ReceiptData }) {
 function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onReprint: () => void }) {
   const [open, setOpen] = useState(0);
   const [copied, setCopied] = useState(false);
+  const [saving, setSaving] = useState<null | 'story' | 'wide'>(null);
+  /** Phones: native share sheet with the PNG (Instagram, WhatsApp...). Desktop: plain download. */
+  const saveImage = async (format: 'story' | 'wide') => {
+    setSaving(format);
+    try {
+      const src = `/r/${encodeURIComponent(q)}/png?format=${format}`;
+      const blob = await (await fetch(src)).blob();
+      const file = new File([blob], `receipts-2026-${format}.png`, { type: 'image/png' });
+      const nav = navigator as Navigator & { canShare?: (d: unknown) => boolean };
+      if (window.matchMedia('(pointer: coarse)').matches && nav.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title: 'My 2026 receipt' }).catch(() => undefined);
+      } else {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = file.name;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      }
+    } finally {
+      setSaving(null);
+    }
+  };
   const lines = useMemo(() => summaryLines(d), [d]);
   const note = coverageNote(d);
   const pageUrl = typeof window !== 'undefined' ? `${window.location.origin}/r/${encodeURIComponent(q)}` : '';
@@ -325,7 +347,7 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
       <>
         <span style={{ fontWeight: 800, fontSize: 16 }}>{dateLong(d.firstTx.ts)} · {timeUtc(d.firstTx.ts)}</span>
         <span>{[d.firstTx.action, d.firstTx.paid, d.firstTx.got ? `for ${d.firstTx.got}` : null].filter(Boolean).join(' ')} on {CHAIN_LABEL[d.firstTx.chain]}{d.firstTx.via ? ` via ${d.firstTx.via}` : ''}. {intoYear(d.firstTx.ts, d.period.from)}</span>
-        <a href={d.firstTx.explorerUrl} target="_blank" rel="noreferrer">View tx {d.firstTx.hash.slice(0, 6)}…{d.firstTx.hash.slice(-4)}</a>
+        <a className="chip sm" style={{ alignSelf: 'flex-start' }} href={d.firstTx.explorerUrl} target="_blank" rel="noreferrer">View tx {d.firstTx.hash.slice(0, 6)}…{d.firstTx.hash.slice(-4)}</a>
       </>
     ) : <span>No txs in 2026 yet.</span>,
     <>
@@ -382,7 +404,7 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
       <div className="col">
         <header style={{ padding: '12px 4px 0', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
           <a href="/" className="brand"><Logo /><span>receipts</span></a>
-          <button type="button" onClick={onReprint} style={{ background: 'none', border: 'none', fontSize: 14, textDecoration: 'underline', cursor: 'pointer', padding: '12px 0' }}>Reprint</button>
+          <button type="button" className="chip" onClick={onReprint}>Reprint</button>
         </header>
         <div style={{ margin: '0 6px' }}>
           <div className="zig-up" aria-hidden="true" />
@@ -412,8 +434,9 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <a className="btn-dark" href={`https://x.com/intent/post?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(pageUrl)}`} target="_blank" rel="noreferrer">SHARE TO X</a>
-          <div style={{ display: 'flex', gap: 10 }}>
-            <a className="btn-line" href={`/r/${encodeURIComponent(q)}/story`} target="_blank" rel="noreferrer">Story image</a>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" className="btn-line" disabled={saving !== null} onClick={() => saveImage('story')}>{saving === 'story' ? 'Printing…' : 'Story PNG'}</button>
+            <button type="button" className="btn-line" disabled={saving !== null} onClick={() => saveImage('wide')}>{saving === 'wide' ? 'Printing…' : 'X card PNG'}</button>
             <button type="button" className="btn-line" onClick={async () => { await navigator.clipboard.writeText(pageUrl); setCopied(true); setTimeout(() => setCopied(false), 1600); }}>{copied ? 'Copied' : 'Copy link'}</button>
           </div>
         </div>

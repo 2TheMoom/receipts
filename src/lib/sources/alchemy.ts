@@ -1,5 +1,6 @@
-import { fetchJson, throttled } from '../http.ts';
+import { fetchJson, throttled, mapLimit } from '../http.ts';
 import { setChainId, type ChainConfig } from '../chains.ts';
+import { kvOnce } from '../kv.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -48,6 +49,118 @@ async function transfers(slug: string, filter: Record<string, unknown>): Promise
   return out;
 }
 
+async function readTxs(
+  slug: string,
+  cfg: ChainConfig,
+  me: string,
+  hashes: string[],
+  tsOf: Map<string, number>,
+  known: Map<number, number>,
+  progress?: (done: number) => void
+): Promise<Tx[]> {
+  const out: Tx[] = [];
+  const chunks: string[][] = [];
+  for (let i = 0; i < hashes.length; i += 50) chunks.push(hashes.slice(i, i + 50));
+  let done = 0;
+  await mapLimit(chunks, 4, async (chunk) => {
+    const batch = chunk.flatMap((h, j) => [
+      { jsonrpc: '2.0', id: j * 2, method: 'eth_getTransactionByHash', params: [h] },
+      { jsonrpc: '2.0', id: j * 2 + 1, method: 'eth_getTransactionReceipt', params: [h] }
+    ]);
+    const res: any[] = await rpc(slug, batch);
+    const byId = new Map((Array.isArray(res) ? res : []).map((r) => [r.id, r.result]));
+    chunk.forEach((h, j) => {
+      const tx = byId.get(j * 2);
+      const rc = byId.get(j * 2 + 1);
+      if (!tx || !rc || String(tx.from).toLowerCase() !== me) return;
+      known.set(parseInt(tx.nonce, 16), parseInt(tx.blockNumber, 16));
+      const fee = BigInt(rc.gasUsed ?? 0) * BigInt(rc.effectiveGasPrice ?? tx.gasPrice ?? 0) + BigInt(rc.l1Fee ?? 0);
+      const input: string = tx.input ?? '0x';
+      out.push({
+        chain: cfg.key,
+        hash: h,
+        ts: tsOf.get(h)!,
+        to: tx.to ? String(tx.to).toLowerCase() : null,
+        valueWei: BigInt(tx.value ?? 0).toString(),
+        feeWei: fee.toString(),
+        selector: input.length >= 10 ? input.slice(0, 10).toLowerCase() : null,
+        method: null,
+        ok: rc.status === '0x1',
+        created: rc.contractAddress ? String(rc.contractAddress).toLowerCase() : null
+      });
+    });
+    done += chunk.length;
+    if (done % 500 < 50) progress?.(done);
+  });
+  return out;
+}
+
+async function blockTimes(slug: string, blocks: number[]): Promise<Map<number, number>> {
+  const out = new Map<number, number>();
+  for (let i = 0; i < blocks.length; i += 50) {
+    const chunk = blocks.slice(i, i + 50);
+    const res: any[] = await rpc(slug, chunk.map((b, j) => ({ jsonrpc: '2.0', id: j, method: 'eth_getBlockByNumber', params: [hex(b), false] })));
+    for (const r of Array.isArray(res) ? res : []) if (r.result) out.set(chunk[r.id], parseInt(r.result.timestamp, 16));
+  }
+  return out;
+}
+
+const TRACE_WINDOW = 5000; // Alchemy's trace_filter block-range cap
+
+/**
+ * Finds the wallet's txs that left no asset transfer. Known (nonce, block) pairs bound each run of
+ * missing nonces; bisecting on eth_getTransactionCount narrows each run down to 5,000-block windows
+ * that are then pulled with trace_filter. Windows without a missing tx are never scanned.
+ */
+async function fillNonceGaps(
+  slug: string,
+  me: string,
+  startBlock: number,
+  endBlock: number,
+  n0: number,
+  n1: number,
+  known: Map<number, number>,
+  onProgress: (found: number) => void
+): Promise<{ hash: string; block: number }[]> {
+  const count = async (b: number) => parseInt(await one(slug, 'eth_getTransactionCount', [me, hex(b)]), 16);
+  // Runs of consecutive missing nonces, each bounded by the blocks of its known neighbours.
+  const runs: { lo: number; hi: number; cLo: number; cHi: number }[] = [];
+  let n = n0;
+  while (n < n1) {
+    if (known.has(n)) { n++; continue; }
+    const a = n;
+    while (n < n1 && !known.has(n)) n++;
+    const lo = a > n0 && known.has(a - 1) ? known.get(a - 1)! : startBlock;
+    const hi = n < n1 && known.has(n) ? known.get(n)! : endBlock;
+    runs.push({ lo, hi, cLo: a, cHi: n });
+  }
+  const hashes = new Map<string, number>();
+  const windows: [number, number][] = [];
+  const search = async (lo: number, hi: number, cLo: number, cHi: number): Promise<void> => {
+    if (cHi <= cLo || hi < lo) return;
+    if (hi - lo + 1 <= TRACE_WINDOW) { windows.push([lo, hi]); return; }
+    const mid = Math.floor((lo + hi) / 2);
+    const cMid = Math.min(cHi, Math.max(cLo, await count(mid)));
+    await Promise.all([search(lo, mid, cLo, cMid), search(mid + 1, hi, cMid, cHi)]);
+  };
+  // Counts are "txs mined up to and including block b"; a run's lower bound block may hold the known neighbour.
+  await mapLimit(runs, 6, (r) => search(r.lo, r.hi, r.cLo, r.cHi));
+  const merged = windows.sort((a, b) => a[0] - b[0]).reduce<[number, number][]>((acc, w) => {
+    const last = acc[acc.length - 1];
+    if (last && w[0] <= last[1] + 1 && w[1] - last[0] < TRACE_WINDOW) last[1] = Math.max(last[1], w[1]);
+    else acc.push([...w]);
+    return acc;
+  }, []);
+  await mapLimit(merged, 6, async ([lo, hi]) => {
+    const traces: any[] = await one(slug, 'trace_filter', [{ fromBlock: hex(lo), toBlock: hex(hi), fromAddress: [me] }]);
+    for (const t of traces ?? []) {
+      if (t.transactionHash && (!t.traceAddress || t.traceAddress.length === 0)) hashes.set(t.transactionHash, t.blockNumber);
+    }
+    onProgress(hashes.size);
+  });
+  return [...hashes.entries()].map(([hash, block]) => ({ hash, block: Number(block) }));
+}
+
 export async function fetchAlchemyChain(
   cfg: ChainConfig,
   address: string,
@@ -68,9 +181,9 @@ export async function fetchAlchemyChain(
   if (lifetime === 0) return empty(0, false);
 
   const now = Math.floor(Date.now() / 1000);
-  const startBlock = await blockAt(slug, start, head);
+  const startBlock = await kvOnce(`startblock:${slug}:${start}`, () => blockAt(slug, start, head));
   const endBlock = end > now ? head : (await blockAt(slug, end, head)) - 1;
-  const n0 = parseInt(await one(slug, 'eth_getTransactionCount', [me, hex(startBlock)]), 16);
+  const n0 = parseInt(await one(slug, 'eth_getTransactionCount', [me, hex(Math.max(0, startBlock - 1))]), 16);
   const n1 = end > now ? lifetime : parseInt(await one(slug, 'eth_getTransactionCount', [me, hex(endBlock)]), 16);
   const signedCount = Math.max(0, n1 - n0);
   if (signedCount === 0) return empty(0, false);
@@ -106,35 +219,25 @@ export async function fetchAlchemyChain(
   if (hashes.length > 200) onNote?.(`reading ${hashes.length} tx receipts`);
 
   // Batch-fetch each tx and receipt; keep only txs the wallet itself signed.
-  const txs: Tx[] = [];
-  for (let i = 0; i < hashes.length; i += 40) {
-    const chunk = hashes.slice(i, i + 40);
-    const batch = chunk.flatMap((h, j) => [
-      { jsonrpc: '2.0', id: j * 2, method: 'eth_getTransactionByHash', params: [h] },
-      { jsonrpc: '2.0', id: j * 2 + 1, method: 'eth_getTransactionReceipt', params: [h] }
-    ]);
-    const res: any[] = await rpc(slug, batch);
-    const byId = new Map((Array.isArray(res) ? res : []).map((r) => [r.id, r.result]));
-    chunk.forEach((h, j) => {
-      const tx = byId.get(j * 2);
-      const rc = byId.get(j * 2 + 1);
-      if (!tx || !rc || String(tx.from).toLowerCase() !== me) return;
-      const fee = BigInt(rc.gasUsed ?? 0) * BigInt(rc.effectiveGasPrice ?? tx.gasPrice ?? 0) + BigInt(rc.l1Fee ?? 0);
-      const input: string = tx.input ?? '0x';
-      txs.push({
-        chain: cfg.key,
-        hash: h,
-        ts: tsOf.get(h)!,
-        to: tx.to ? String(tx.to).toLowerCase() : null,
-        valueWei: BigInt(tx.value ?? 0).toString(),
-        feeWei: fee.toString(),
-        selector: input.length >= 10 ? input.slice(0, 10).toLowerCase() : null,
-        method: null,
-        ok: rc.status === '0x1',
-        created: rc.contractAddress ? String(rc.contractAddress).toLowerCase() : null
-      });
-    });
-    if (hashes.length > 200 && i % 400 === 0 && i > 0) onNote?.(`receipts ${Math.min(i + 40, hashes.length)}/${hashes.length}`);
+  const known = new Map<number, number>(); // nonce -> block
+  const txs = await readTxs(slug, cfg, me, hashes, tsOf, known, (done) => {
+    if (hashes.length > 200) onNote?.(`receipts ${done}/${hashes.length}`);
+  });
+
+  // Txs that moved no tokens (approvals, check-ins, failed calls) never show up in asset transfers.
+  // The nonce tells us exactly how many are missing and between which blocks: find just those.
+  // Off by default: Alchemy caps trace_filter at 100 blocks, which makes this too costly per wallet.
+  if (process.env.DEEP_SCAN === '1' && txs.length < signedCount) {
+    try {
+      const found = await fillNonceGaps(slug, me, startBlock, endBlock, n0, n1, known, (n) => onNote?.(`finding ${signedCount - txs.length - n} silent txs`));
+      if (found.length) {
+        const blockTs = await blockTimes(slug, [...new Set(found.map((f) => f.block))]);
+        const ts = new Map(found.map((f) => [f.hash, blockTs.get(f.block) ?? start]));
+        txs.push(...(await readTxs(slug, cfg, me, found.map((f) => f.hash), ts, known)));
+      }
+    } catch (e) {
+      onNote?.(`silent txs skipped: ${String((e as Error).message).slice(0, 160)}`);
+    }
   }
 
   const moves: TokenMove[] = [];

@@ -1,17 +1,26 @@
-const lastCall = new Map<string, number>();
-const queues = new Map<string, Promise<unknown>>();
+const nextSlot = new Map<string, number>();
+const inFlight = new Map<string, number>();
+const waiters = new Map<string, (() => void)[]>();
+const MAX_IN_FLIGHT = 12;
 
-/** Serialize calls per key with a minimum gap, so free-tier APIs don't rate-limit us. */
-export function throttled<T>(key: string, minGapMs: number, fn: () => Promise<T>): Promise<T> {
-  const prev = queues.get(key) ?? Promise.resolve();
-  const next = prev.catch(() => undefined).then(async () => {
-    const wait = (lastCall.get(key) ?? 0) + minGapMs - Date.now();
-    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    lastCall.set(key, Date.now());
-    return fn();
-  });
-  queues.set(key, next);
-  return next;
+/**
+ * Rate-limits calls per key: starts are spaced at least minGapMs apart and at most
+ * MAX_IN_FLIGHT run at once. Calls overlap; they do not wait for the previous one to finish.
+ */
+export async function throttled<T>(key: string, minGapMs: number, fn: () => Promise<T>): Promise<T> {
+  while ((inFlight.get(key) ?? 0) >= MAX_IN_FLIGHT) await new Promise<void>((r) => waiters.set(key, [...(waiters.get(key) ?? []), r]));
+  const now = Date.now();
+  const slot = Math.max(now, nextSlot.get(key) ?? 0);
+  nextSlot.set(key, slot + minGapMs);
+  inFlight.set(key, (inFlight.get(key) ?? 0) + 1);
+  try {
+    if (slot > now) await new Promise((r) => setTimeout(r, slot - now));
+    return await fn();
+  } finally {
+    inFlight.set(key, (inFlight.get(key) ?? 1) - 1);
+    const w = waiters.get(key);
+    if (w?.length) w.shift()!();
+  }
 }
 
 export async function fetchJson<T = any>(

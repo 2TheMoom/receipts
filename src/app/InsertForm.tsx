@@ -12,14 +12,15 @@ export function InsertForm() {
       onSubmit={(e) => {
         e.preventDefault();
         const q = v.trim();
-        if (!/^0x[0-9a-fA-F]{40}$/.test(q) && !/^[^\s/]+\.[a-z]+$/i.test(q)) {
-          setErr('Enter an ENS name (name.eth), a Basename (name.base.eth) or a 0x address.');
+        const sol = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(q);
+        if (!/^0x[0-9a-fA-F]{40}$/.test(q) && !sol && !/^[^\s/]+\.[a-z]+$/i.test(q)) {
+          setErr('Enter an ENS name, a Basename, a .sol name, a 0x address or a Solana address.');
           return;
         }
-        router.push(`/r/${encodeURIComponent(q.toLowerCase())}`);
+        router.push(`/r/${encodeURIComponent(sol ? q : q.toLowerCase())}`);
       }}
     >
-      <label htmlFor="wallet" style={{ fontSize: 13, color: 'var(--printer-text)' }}>Insert an ENS name, Basename or 0x address</label>
+      <label htmlFor="wallet" style={{ fontSize: 13, color: 'var(--printer-text)' }}>Insert an ENS, Basename, .sol name or address (EVM or Solana)</label>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
         <input id="wallet" type="text" autoComplete="off" spellCheck={false} placeholder="yourname.eth" value={v} onChange={(e) => { setV(e.target.value); setErr(null); }} />
         <button type="submit">PRINT</button>

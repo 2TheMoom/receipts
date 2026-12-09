@@ -64,7 +64,7 @@ export async function compute(
   const cpFreq = new Map<string, number>();
   for (const t of opaque)
     for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
-      if (m.counterparty === me || m.counterparty === ZERO || tokenSet.has(`${m.chain}:${m.counterparty}`)) continue;
+      if (!m.counterparty || m.counterparty === me || m.counterparty === ZERO || tokenSet.has(`${m.chain}:${m.counterparty}`)) continue;
       const k = `${m.chain}:${m.counterparty}`;
       cpFreq.set(k, (cpFreq.get(k) ?? 0) + 1);
     }

@@ -235,7 +235,36 @@ async function implementationOf(chain: ChainKey, addr: string): Promise<string |
   return ('0x' + word.slice(-40)).toLowerCase();
 }
 
+/** Solana program ids (case-sensitive base58). */
+const SOL_PROGRAMS: Record<string, Label> = {
+  JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4: { name: 'Jupiter', kind: 'DEX', source: 'program' },
+  JUP4Fb2cqiRUcaTHdrPC8h2gNsA2ETXiPDD33WcGuJB: { name: 'Jupiter', kind: 'DEX', source: 'program' },
+  '675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8': { name: 'Raydium', kind: 'DEX', source: 'program' },
+  CAMMCzo5YL8w4VFF8KVHrK22GGUsp5VTaW7grrKgrWqK: { name: 'Raydium', kind: 'DEX', source: 'program' },
+  CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C: { name: 'Raydium', kind: 'DEX', source: 'program' },
+  whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc: { name: 'Orca', kind: 'DEX', source: 'program' },
+  LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo: { name: 'Meteora', kind: 'DEX', source: 'program' },
+  Eo7WjKq67rjJQSZxS6z3YkapzY3eMj6Xy8X5EQVn5UaB: { name: 'Meteora', kind: 'DEX', source: 'program' },
+  '6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P': { name: 'pump.fun', kind: 'DEX', source: 'program' },
+  pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA: { name: 'PumpSwap', kind: 'DEX', source: 'program' },
+  KLend2g3cP87fffoy8q1mQqGKjrxjC8boSyAYavgmjD: { name: 'Kamino', kind: 'Lending', source: 'program' },
+  dRiftyHA39MWEi3m9aunc5MzRF1JYuBsbn6VPcn33UH: { name: 'Drift', kind: 'DEX', source: 'program' },
+  MFv2hWf31Z9kbCa1snEPYctwafyhdvnV7FZnsebVacA: { name: 'marginfi', kind: 'Lending', source: 'program' },
+  MarBmsSgKXdrN1egZf5sqe1TMai9K1rChYNDJgjq7aD: { name: 'Marinade', kind: 'Staking', source: 'program' },
+  SPoo1Ku8WFXoNDMHPsrGSTSG1Y47rzgn41SLUNakuHy: { name: 'Stake pools', kind: 'Staking', source: 'program' },
+  Stake11111111111111111111111111111111111111: { name: 'Native staking', kind: 'Staking', source: 'program' },
+  TSWAPaqyCSx2KABk68Shruf4rp7CxcNi8hAsbdwmHbN: { name: 'Tensor', kind: 'NFT', source: 'program' },
+  M2mx93ekt1fmXSVkTrUL9xVFHkmME8HTUi5Cyc5aF7K: { name: 'Magic Eden', kind: 'NFT', source: 'program' },
+  wormDTUJ6AWPNvk59vGQbDvGJmqbDTdgWgAqcLBCgUb: { name: 'Wormhole', kind: 'Bridge', source: 'program' },
+  worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth: { name: 'Wormhole', kind: 'Bridge', source: 'program' },
+  src5qyZHqTqecJV4aY6Cb6zDZLMDzrDKKezs22MPHr4: { name: 'deBridge', kind: 'Bridge', source: 'program' },
+  dst5MGcFPoBeREFAA5E3tU5ij8m5uVYwkzkSAbsLbNo: { name: 'deBridge', kind: 'Bridge', source: 'program' },
+  BLZRi6frs4X4DNLw56V4EXai1b6QVESN1BhHBTYM9VcY: { name: 'Mayan', kind: 'Bridge', source: 'program' },
+  metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s: { name: 'Metaplex', kind: 'NFT', source: 'program' }
+};
+
 export async function labelFor(chain: ChainKey, addr: string): Promise<Label | null> {
+  if (chain === 'solana') return SOL_PROGRAMS[addr] ?? null;
   const fixed = curated(chain, addr);
   if (fixed) return fixed;
   let raw = await lookupName(chain, addr);

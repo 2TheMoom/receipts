@@ -1,13 +1,13 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { createPublicClient, getAddress, http, isAddress } from 'viem';
 import { mainnet } from 'viem/chains';
 import { normalize } from 'viem/ens';
-import { CHAINS, PERIOD_END, PERIOD_START } from './chains.ts';
+import { EVM_CHAINS as CHAINS, PERIOD_END, PERIOD_START } from './chains.ts';
+import { fetchSolana, resolveSolana, SOLANA_ADDRESS } from './sources/solana.ts';
 import { fetchExplorerChain } from './sources/explorer.ts';
 import { fetchAlchemyChain } from './sources/alchemy.ts';
 import { fetchHyperCore } from './sources/hypercore.ts';
 import { mapLimit } from './http.ts';
+import { kvGet, kvSet } from './kv.ts';
 import { loadPrices } from './prices.ts';
 import { compute } from './compute.ts';
 import type { ChainData, ChainKey, Progress, ReceiptData } from './types.ts';
@@ -18,8 +18,10 @@ const ethClient = () =>
     transport: http(process.env.ALCHEMY_API_KEY ? `https://eth-mainnet.g.alchemy.com/v2/${process.env.ALCHEMY_API_KEY}` : 'https://ethereum-rpc.publicnode.com')
   });
 
-export async function resolveInput(input: string): Promise<{ address: string; name: string | null }> {
+export async function resolveInput(input: string): Promise<{ address: string; name: string | null; solana?: boolean }> {
   const q = input.trim();
+  const isSns = /\.sol$/i.test(q);
+  if (SOLANA_ADDRESS.test(q) || isSns) return { address: await resolveSolana(q), name: isSns ? q.toLowerCase() : null, solana: true };
   const client = ethClient();
   if (isAddress(q)) {
     const address = getAddress(q);
@@ -32,38 +34,22 @@ export async function resolveInput(input: string): Promise<{ address: string; na
   return { address: getAddress(address), name: q.toLowerCase() };
 }
 
-const CACHE_DIR = path.join(process.cwd(), '.cache', 'receipts');
-const TTL = 60 * 60; // 1 hour
-const memory = new Map<string, ReceiptData>();
-
-function readCache(address: string): ReceiptData | null {
-  const hit = memory.get(address.toLowerCase());
-  if (hit && Date.now() / 1000 - hit.generatedAt < TTL) return hit;
-  try {
-    const d: ReceiptData = JSON.parse(fs.readFileSync(path.join(CACHE_DIR, `${address.toLowerCase()}.json`), 'utf8'));
-    if (Date.now() / 1000 - d.generatedAt < TTL) return d;
-  } catch {}
-  return null;
-}
-function writeCache(d: ReceiptData) {
-  memory.set(d.address.toLowerCase(), d);
-  try {
-    fs.mkdirSync(CACHE_DIR, { recursive: true });
-    fs.writeFileSync(path.join(CACHE_DIR, `${d.address.toLowerCase()}.json`), JSON.stringify(d));
-  } catch {}
-}
+const TTL = 60 * 60 * 6; // 6 hours: a year of history barely moves; ?fresh=1 forces a rescan
+const readCache = (address: string) => kvGet<ReceiptData>(`receipt:v2:${address.toLowerCase()}`);
+const writeCache = (d: ReceiptData) => kvSet(`receipt:v2:${d.address.toLowerCase()}`, d, TTL);
 
 export async function buildReceipt(input: string, onProgress: (p: Progress) => void = () => {}, opts: { fresh?: boolean } = {}): Promise<ReceiptData> {
-  const { address, name } = await resolveInput(input);
+  const { address, name, solana } = await resolveInput(input);
   onProgress({ type: 'resolve', input, address, name });
   if (!opts.fresh) {
-    const cached = readCache(address);
+    const cached = await readCache(solana ? `sol:${address}` : address);
     if (cached) {
       for (const c of cached.coverage) onProgress({ type: 'chain', chain: c.chain, status: c.failed ? 'failed' : 'done', count: c.signed });
       return cached;
     }
   }
 
+  if (solana) return buildSolana(address, name, onProgress);
   const failed: ChainKey[] = [];
   const ALCHEMY_FALLBACK: Record<string, string> = { ethereum: 'eth-mainnet', arbitrum: 'arb-mainnet', polygon: 'polygon-mainnet' };
   const readChain = async (cfg: (typeof CHAINS)[number]): Promise<ChainData | null> => {
@@ -105,6 +91,24 @@ export async function buildReceipt(input: string, onProgress: (p: Progress) => v
   const data = await compute(address, name, results, failed, prices, hyperliquid, CHAINS.length, { from: PERIOD_START, to: PERIOD_END }, (label) =>
     onProgress({ type: 'step', label })
   );
-  if (!failed.length) writeCache(data);
+  // A chain that failed is retried sooner: cache for 15 minutes instead of 6 hours.
+  if (!failed.length) await writeCache(data);
+  else await kvSet(`receipt:v2:${address.toLowerCase()}`, data, 15 * 60);
+  return data;
+}
+
+async function buildSolana(address: string, name: string | null, onProgress: (p: Progress) => void): Promise<ReceiptData> {
+  onProgress({ type: 'chain', chain: 'solana', status: 'reading' });
+  let d: ChainData;
+  try {
+    d = await fetchSolana(address, PERIOD_START, PERIOD_END, (note) => onProgress({ type: 'chain', chain: 'solana', status: 'reading', note }));
+  } catch (e) {
+    onProgress({ type: 'chain', chain: 'solana', status: 'failed', note: String((e as Error).message).slice(0, 140) });
+    throw e;
+  }
+  onProgress({ type: 'chain', chain: 'solana', status: 'done', count: d.signedCount });
+  const prices = await loadPrices(PERIOD_START, ['solana']);
+  const data = await compute(address, name, d.signedCount ? [d] : [], [], prices, null, 1, { from: PERIOD_START, to: PERIOD_END }, (label) => onProgress({ type: 'step', label }));
+  await kvSet(`receipt:v2:sol:${address.toLowerCase()}`, data, TTL);
   return data;
 }

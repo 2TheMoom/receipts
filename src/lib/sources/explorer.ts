@@ -1,6 +1,7 @@
 import { fetchJson, throttled } from '../http.ts';
 import type { ChainConfig } from '../chains.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
+import { kvOnce } from '../kv.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
@@ -15,7 +16,7 @@ function endpoint(cfg: ChainConfig, params: Record<string, string | number>): { 
     return { url: `https://api.etherscan.io/v2/api?${qs}`, key: 'etherscan', gap: 240 };
   }
   if (cfg.source.kind === 'blockscout') {
-    return { url: `${cfg.source.base}/api?${qs}`, key: 'blockscout:optimism', gap: 450 };
+    return { url: `${cfg.source.base}/api?${qs}`, key: `blockscout:${cfg.key}`, gap: 450 };
   }
   throw new Error(`${cfg.key} is not an explorer-backed chain`);
 }
@@ -64,7 +65,7 @@ async function listAll(cfg: ChainConfig, action: string, address: string, startb
 
 export async function fetchExplorerChain(cfg: ChainConfig, address: string, start: number, end: number): Promise<ChainData> {
   const me = address.toLowerCase();
-  const startBlock = await blockAt(cfg, start);
+  const startBlock = await kvOnce(`startblock:${cfg.key}:${start}`, () => blockAt(cfg, start));
   const inPeriod = (ts: number) => ts >= start && ts < end;
 
   const raw = await listAll(cfg, 'txlist', me, startBlock);
