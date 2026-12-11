@@ -27,6 +27,11 @@ const INFRA = new Set([
   'Ed25519SigVerify111111111111111111111111111'
 ]);
 
+/** Mayan's program (seen inside Mayan-routed txs; also Mayan's address in its own explorer API). */
+const MAYAN_PREFIX = 'Gx9rivpS3YR8pBFwMuP6omYqVxunpLvLkNn7ubNyuZZ5';
+/** Relay's Solana deposit program, called alongside DepositNative / DepositToken (prefix as observed). */
+const RELAY_PREFIX = '99vQwtBw';
+
 /** Bridge protocols recognized when an unknown program calls them internally (program-id prefixes). */
 const SOL_BRIDGE_INNER: [string, string][] = [
   ['CCTPV2', 'Circle CCTP'],
@@ -115,12 +120,21 @@ export async function fetchSolana(address: string, start: number, end: number, o
       const inner = new Set<string>();
       for (const g of t.meta?.innerInstructions ?? []) for (const ix of g.instructions ?? []) if (ix.programId) inner.add(ix.programId);
       const ixNames = (t.meta?.logMessages ?? []).map((l: string) => /^Program log: Instruction: (\w+)/.exec(l)?.[1]).filter(Boolean) as string[];
-      const via = [...inner].find((p) => SOL_BRIDGE_INNER.some(([prefix]) => p.startsWith(prefix)));
-      const viaName = via ? SOL_BRIDGE_INNER.find(([prefix]) => via.startsWith(prefix))![1] : null;
+      const touched = new Set([...programs, ...inner]);
+      const hasProgram = (prefix: string) => [...touched].some((p) => p.startsWith(prefix));
+      // Which bridge carried the funds: a bridge's own program shows up in the tx (checked in priority order).
+      const bridge = hasProgram(MAYAN_PREFIX)
+        ? 'Mayan'
+        : hasProgram(RELAY_PREFIX) || ixNames.some((n) => /^deposit(native|token)$/i.test(n))
+          ? 'Relay'
+          : (SOL_BRIDGE_INNER.find(([prefix]) => hasProgram(prefix))?.[1] ?? null);
       const events: TxEvent[] = [];
       let appHint: Tx['appHint'] = undefined;
-      if (viaName) events.push({ kind: 'bridge', bridge: viaName });
-      else if (ixNames.some((n) => /bridge|^deposit(native|token)$/i.test(n))) events.push({ kind: 'bridge', bridge: app ? `Bridge ${app.slice(0, 4)}…` : 'Bridge' });
+      // LI.FI's Solana program logs "LI.FI TX: 0x…". Its logs don't name the front-end, so we credit Jumper, LI.FI's own app.
+      const lifi = (t.meta?.logMessages ?? []).some((l: string) => l.startsWith('Program log: LI.FI TX:'));
+      if (lifi) events.push(bridge ? { kind: 'lifi-bridge', app: 'Jumper', bridge } : { kind: 'lifi-swap', app: 'Jumper' });
+      else if (bridge) events.push({ kind: 'bridge', bridge });
+      else if (ixNames.some((n) => /bridge/i.test(n))) events.push({ kind: 'bridge', bridge: app ? `Bridge ${app.slice(0, 4)}…` : 'Bridge' });
       if (ixNames.some((n) => /claim/i.test(n))) appHint = { name: 'Airdrop claims', kind: 'Other' };
       else if (ixNames.length && ixNames.every((n) => /withdrawexcesslamports|closeaccount|burn|getaccountdatasize|initialize/i.test(n))) appHint = { name: 'Account cleanup', kind: 'Infra' };
       txs.push({

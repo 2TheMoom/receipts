@@ -261,8 +261,9 @@ const SOL_PROGRAMS: Record<string, Label> = {
   src5qyZHqTqecJV4aY6Cb6zDZLMDzrDKKezs22MPHr4: { name: 'deBridge', kind: 'Bridge', source: 'program' },
   dst5MGcFPoBeREFAA5E3tU5ij8m5uVYwkzkSAbsLbNo: { name: 'deBridge', kind: 'Bridge', source: 'program' },
   BLZRi6frs4X4DNLw56V4EXai1b6QVESN1BhHBTYM9VcY: { name: 'Mayan', kind: 'Bridge', source: 'program' },
-  // Mayan MCTP router: confirmed via Mayan's explorer API (MCTP_FAST_BRIDGE orders, Mayan address Gx9riv… called inside).
-  '3i5JeuZuUxeKtVysUnwQNGerJP2bSMX9fTFfS4Nxe3Br': { name: 'Mayan', kind: 'Bridge', source: 'program (Mayan explorer)' },
+  // LI.FI's Solana program (logs "LI.FI TX: 0x…"; confirmed on jumper.xyz/scan). The per-tx bridge (Mayan, Relay)
+  // and the Jumper app come from the tx itself in sources/solana.ts; this is only the fallback name.
+  '3i5JeuZuUxeKtVysUnwQNGerJP2bSMX9fTFfS4Nxe3Br': { name: 'Jumper', kind: 'DEX', source: 'LI.FI Solana program' },
   metaqbxxUerdq28cj1RbAWkYQm3ybzjb6a8bt518x1s: { name: 'Metaplex', kind: 'NFT', source: 'program' }
 };
 

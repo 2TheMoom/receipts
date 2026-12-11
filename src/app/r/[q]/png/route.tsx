@@ -6,6 +6,7 @@ import { admitScan, clientIp, LimitError } from '@/lib/guard.ts';
 import { displayName, summaryLines } from '@/lib/format.ts';
 
 export const runtime = 'nodejs';
+const HOST = (() => { try { return new URL(process.env.NEXT_PUBLIC_SITE_URL ?? '').host || 'receipts.olumi.xyz'; } catch { return 'receipts.olumi.xyz'; } })();
 export const maxDuration = 300;
 
 const C = { counter: '#E9E6DF', paper: '#FFFEFA', ink: '#1B1B19', muted: '#5C5A55', red: '#B3261E', dots: '#A8A49B' };
@@ -112,7 +113,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
             </div>
             <Zig width={P} flip />
           </div>
-          <span style={{ marginTop: 48, fontSize: 30, color: '#3E3C38' }}>print yours at receipts</span>
+          <span style={{ marginTop: 48, fontSize: 30, color: '#3E3C38' }}>print yours at {HOST}</span>
         </div>
       ),
       { width: W, height: 1920, fonts: await loadFonts(), headers }
@@ -144,7 +145,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 28 }}>
               <Barcode width={720} height={40} />
-              <span style={{ fontSize: 15, color: '#3E3C38', whiteSpace: 'nowrap' }}>print yours at receipts</span>
+              <span style={{ fontSize: 15, color: '#3E3C38', whiteSpace: 'nowrap' }}>print yours at {HOST}</span>
             </div>
           </div>
           <Zig width={P} flip />
