@@ -72,7 +72,7 @@ export function Experience({ q }: { q: string }) {
   else if (data) {
     counterLabel = step === 9 ? 'STATUS' : 'LINE';
     counter = step === 9 ? 'PRINTED' : `${pad2(step)} / 08`;
-    buttonLabel = step === 9 ? 'REPRINT' : step === 8 ? 'FINISH' : `PRINT LINE ${pad2(step + 1)}`;
+    buttonLabel = step === 9 ? 'REPRINT' : data.volume.total === 0 ? 'PRINT BLANK' : step === 8 ? 'FINISH' : `PRINT LINE ${pad2(step + 1)}`;
   }
   const onButton = () => {
     if (error) return window.location.reload();
