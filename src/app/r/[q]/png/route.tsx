@@ -144,7 +144,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
               </div>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 28 }}>
-              <Barcode width={720} height={40} />
+              <Barcode width={600} height={40} />
               <span style={{ fontSize: 15, color: '#3E3C38', whiteSpace: 'nowrap' }}>print yours at {HOST}</span>
             </div>
           </div>
