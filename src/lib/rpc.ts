@@ -32,3 +32,13 @@ export async function attachEvents(chain: ChainKey, txs: Tx[]): Promise<void> {
     for (const r of Array.isArray(res) ? res : []) if (r?.result && chunk[r.id]) chunk[r.id].events = decodeEvents(keepLogs(r.result.logs));
   });
 }
+
+/** Read-only contract call on a chain's RPC; returns raw hex or null. */
+export async function ethCall(chain: ChainKey, to: string, data: string): Promise<string | null> {
+  const url = rpcUrlFor(chain);
+  if (!url) return null;
+  const r: any = await throttled(`rpc:${chain}`, 40, () =>
+    fetchJson(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }) }, { retries: 2 })
+  ).catch(() => null);
+  return r?.result && r.result !== '0x' ? r.result : null;
+}

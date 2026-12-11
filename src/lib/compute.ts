@@ -1,6 +1,7 @@
 import { chainByKey } from './chains.ts';
 import { labelFor, curated, SELECTORS, type Label } from './labels.ts';
 import { STABLES, type Prices } from './prices.ts';
+import { VEDA_UNRESOLVED } from './onchain-names.ts';
 import { mapLimit } from './http.ts';
 import type { ChainData, ChainKey, ReceiptData, Tx, TokenMove } from './types.ts';
 
@@ -53,6 +54,14 @@ export async function compute(
     // Plain sends go to people, not apps: only label them when the address is a known bridge deposit address.
     labels.set(k, v.plain ? curated(v.chain, v.addr) : await labelFor(v.chain, v.addr));
   });
+  // Veda withdrawal queues / proxy tellers don't say which vault they serve: credit the vault app this wallet used most.
+  const vedaUse = new Map<string, number>();
+  for (const t of txs) {
+    const l = t.to ? labels.get(`${t.chain}:${t.to}`) : null;
+    if (l?.source.startsWith('veda:') && l.name !== VEDA_UNRESOLVED) vedaUse.set(l.name, (vedaUse.get(l.name) ?? 0) + 1);
+  }
+  const vedaMain = [...vedaUse.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (vedaMain) for (const [k, l] of labels) if (l?.name === VEDA_UNRESOLVED) labels.set(k, { ...l, name: vedaMain });
   const me = address.toLowerCase();
   const SELF: Label = { name: 'Your smart account', kind: 'Wallet', source: 'self call (EIP-7702)' };
   const direct = (t: Tx): Label | null => (!t.to ? null : t.to === me ? SELF : labels.get(`${t.chain}:${t.to}`) ?? null);
@@ -86,7 +95,11 @@ export async function compute(
     }
   }
   // Aggregators like LI.FI both bridge and swap: tokens coming back on the same chain means it was a swap.
-  const swappedBack = (t: Tx) => (movesByHash.get(`${t.chain}:${t.hash}`) ?? []).some((m) => m.dir === 'in' && m.kind === 'erc20' && m.token !== 'native' && m.amount > 0);
+  // On Solana, SOL coming back (beyond rent dust) also means a swap; on EVM native refunds are common, so tokens only.
+  const swappedBack = (t: Tx) =>
+    (movesByHash.get(`${t.chain}:${t.hash}`) ?? []).some(
+      (m) => m.dir === 'in' && m.kind === 'erc20' && m.amount > 0 && (m.token !== 'native' || (t.chain === 'solana' && m.amount > 0.01))
+    );
   const labelOf = (t: Tx): Label | null => {
     const l = effective.get(`${t.chain}:${t.hash}`) ?? direct(t);
     return l && l.kind === 'Bridge' && swappedBack(t) ? { ...l, kind: 'DEX' } : l;
