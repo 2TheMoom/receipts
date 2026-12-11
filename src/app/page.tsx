@@ -64,30 +64,32 @@ export default function Landing() {
       </section>
 
       <section id="how" className="wrap how">
-        <h2 style={{ margin: 0, fontWeight: 800, fontSize: 32 }}>How it works</h2>
-        <div className="how-grid">
+        <h2 className="how-title">How it works</h2>
+        <ol className="how-grid">
           {[
-            ['> insert', "Paste an ENS, Basename or 0x address. Yours or a friend's: chain data is public."],
-            ['> read', 'We check 38 EVM networks (Ethereum, Base, Arbitrum, BNB, Monad, Plume, Arc and more), Hyperliquid and Solana, priced at the time.'],
-            ['> print', 'Watch it print line by line, tear it off, and share it. Every line links to its tx.']
-          ].map(([h, p]) => (
-            <div key={h} style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <span style={{ fontWeight: 800 }}>{h}</span>
-              <span style={{ lineHeight: 1.7, color: 'var(--soft)' }}>{p}</span>
-            </div>
+            ['01', 'insert', "Paste an ENS name, a Basename, a .sol name, or any EVM or Solana address. Yours or a friend's: chain data is public."],
+            ['02', 'read', 'We check 38 EVM networks (Ethereum, Base, Arbitrum, BNB, Monad, Plume, Arc and more), Hyperliquid and Solana, priced at the time.'],
+            ['03', 'print', 'Watch it print line by line, tear it off, then save the image or post it to X.']
+          ].map(([n, h, p]) => (
+            <li key={h} className="how-step">
+              <span className="how-step-head"><span className="muted">{n}</span> {h}</span>
+              <span className="how-step-body">{p}</span>
+            </li>
           ))}
-        </div>
+        </ol>
         <div className="heads-up">
-          <span style={{ fontWeight: 800, color: 'var(--amber)' }}>HEADS UP</span>
-          <span style={{ flex: '1 1 420px', lineHeight: 1.7 }}>Receipts never asks you to connect a wallet, sign a message or approve a token. A wrapped site that does is not us.</span>
+          <span className="heads-up-label">HEADS UP</span>
+          <span className="heads-up-text">Receipts never asks you to connect a wallet, sign a message or approve a token. A wrapped site that does is not us.</span>
         </div>
       </section>
 
       <footer className="footer">
-        <div className="wrap" style={{ alignItems: 'center' }}>
+        <div className="wrap footer-inner">
           <Credit />
-          <span>Public onchain data only · Not financial or tax advice</span>
-          <span>Data: Etherscan, Alchemy, Blockscout, Coinbase, Hyperliquid, DefiLlama, Sourcify</span>
+          <div className="footer-meta">
+            <span>Public onchain data only · Not financial or tax advice</span>
+            <span>Data: Etherscan, Alchemy, Blockscout, Coinbase, Hyperliquid, DefiLlama, Sourcify</span>
+          </div>
         </div>
       </footer>
     </div>

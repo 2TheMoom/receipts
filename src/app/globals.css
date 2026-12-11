@@ -47,9 +47,9 @@ b { font-weight: 700; }
 /* ---------- landing ---------- */
 .landing { min-height: 100vh; display: flex; flex-direction: column; }
 .wrap { width: 100%; max-width: 1120px; margin: 0 auto; padding: 0 24px; }
-.top-bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; padding: 20px 0; }
+.top-bar { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; padding-top: 20px; padding-bottom: 20px; }
 .top-bar nav { display: flex; gap: 8px; font-size: 14px; flex-wrap: wrap; }
-.hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding: 48px 0 80px; }
+.hero { display: flex; flex-direction: column; align-items: center; text-align: center; padding-top: 48px; padding-bottom: 80px; }
 .hero h1 { margin: 0 0 14px; font-weight: 800; font-size: clamp(34px, 6vw, 54px); line-height: 1.12; letter-spacing: -1px; max-width: 900px; }
 .printer-box { width: 100%; max-width: 680px; background: var(--printer); color: var(--paper); border-radius: 18px 18px 8px 8px; padding: 22px 24px 18px; display: flex; flex-direction: column; gap: 16px; text-align: left; }
 .printer-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; letter-spacing: 3px; color: var(--printer-text); }
@@ -61,11 +61,27 @@ b { font-weight: 700; }
 .tongue { width: 440px; max-width: calc(100% - 48px); margin-top: -6px; background: var(--paper); padding: 24px 26px 20px; display: flex; flex-direction: column; gap: 12px; font-size: 14px; text-align: left; }
 .items { background: var(--paper); border-top: 2px dashed var(--ink); border-bottom: 2px dashed var(--ink); }
 .items .inner { max-width: 760px; margin: 0 auto; padding: 72px 24px; display: flex; flex-direction: column; gap: 18px; font-size: 16px; }
-.how { padding: 72px 0; display: flex; flex-direction: column; gap: 32px; }
-.how-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 28px; }
-.heads-up { background: var(--printer); color: var(--paper); border-radius: 8px; padding: 20px 24px; display: flex; flex-wrap: wrap; gap: 8px 20px; align-items: baseline; }
+/* only vertical padding here: the .wrap class supplies the side margins (24px) */
+.how { padding-top: 72px; padding-bottom: 72px; display: flex; flex-direction: column; gap: 32px; }
+.how-title { margin: 0; font-weight: 800; font-size: clamp(26px, 6vw, 32px); }
+.how-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; }
+.how-step { display: flex; flex-direction: column; gap: 10px; border-top: 2px dashed var(--ink); padding-top: 16px; }
+.how-step-head { font-weight: 800; font-size: 16px; }
+.how-step-body { line-height: 1.7; color: var(--soft); font-size: 15px; }
+.heads-up { background: var(--printer); color: var(--paper); border-radius: 8px; padding: 20px 24px; display: flex; gap: 20px; align-items: baseline; }
+.heads-up-label { font-weight: 800; color: var(--amber); white-space: nowrap; }
+.heads-up-text { line-height: 1.7; }
 .footer { margin-top: auto; border-top: 1px solid #cfcbc1; font-size: 13px; color: var(--muted); }
-.footer .wrap { display: flex; flex-wrap: wrap; gap: 12px 32px; justify-content: space-between; padding-top: 24px; padding-bottom: 24px; }
+.footer-inner { display: flex; align-items: center; justify-content: space-between; gap: 20px 32px; padding-top: 24px; padding-bottom: 28px; }
+.footer-meta { display: flex; flex-direction: column; gap: 6px; text-align: right; line-height: 1.6; }
+
+@media (max-width: 720px) {
+  .how { padding-top: 56px; padding-bottom: 56px; gap: 24px; }
+  .how-grid { grid-template-columns: 1fr; gap: 22px; }
+  .heads-up { flex-direction: column; gap: 8px; padding: 18px 20px; }
+  .footer-inner { flex-direction: column; align-items: flex-start; gap: 16px; }
+  .footer-meta { text-align: left; }
+}
 .err { color: #ffb4a8; font-size: 13px; }
 
 /* ---------- print + receipt (mobile-first) ---------- */
