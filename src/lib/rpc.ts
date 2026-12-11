@@ -18,7 +18,11 @@ export function rpcUrlFor(chain: ChainKey): string | null {
   return PUBLIC_RPC[chain] ?? null;
 }
 
-/** Fills tx.events from receipts, for txs that came from an explorer list (which has no logs). */
+/**
+ * Fills tx.events from receipts, for txs that came from an explorer list (which has no logs).
+ * Also corrects the fee from the receipt: explorer lists give gasUsed × gasPrice, which on OP-stack
+ * chains misses the L1 data fee (about a third of an Optimism tx's cost).
+ */
 export async function attachEvents(chain: ChainKey, txs: Tx[]): Promise<void> {
   const url = rpcUrlFor(chain);
   if (!url || !txs.length) return;
@@ -29,7 +33,13 @@ export async function attachEvents(chain: ChainKey, txs: Tx[]): Promise<void> {
     const res: any = await throttled(`rpc:${chain}`, 40, () =>
       fetchJson(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }, { retries: 3 })
     ).catch(() => null);
-    for (const r of Array.isArray(res) ? res : []) if (r?.result && chunk[r.id]) chunk[r.id].events = decodeEvents(keepLogs(r.result.logs));
+    for (const r of Array.isArray(res) ? res : []) {
+      const rc = r?.result;
+      const t = rc ? chunk[r.id] : null;
+      if (!rc || !t) continue;
+      t.events = decodeEvents(keepLogs(rc.logs));
+      if (rc.gasUsed && rc.effectiveGasPrice) t.feeWei = (BigInt(rc.gasUsed) * BigInt(rc.effectiveGasPrice) + BigInt(rc.l1Fee ?? 0)).toString();
+    }
   });
 }
 

@@ -42,7 +42,8 @@ async function blockAt(slug: string, ts: number, head: number): Promise<number> 
 async function transfers(slug: string, filter: Record<string, unknown>): Promise<any[]> {
   const out: any[] = [];
   let pageKey: string | undefined;
-  for (let guard = 0; guard < 200; guard++) {
+  // Cost cap for whale wallets: 10 pages (10k transfers) per direction.
+  for (let guard = 0; guard < 10; guard++) {
     const res = await one(slug, 'alchemy_getAssetTransfers', [{ ...filter, withMetadata: true, maxCount: '0x3e8', order: 'asc', ...(pageKey ? { pageKey } : {}) }]);
     out.push(...res.transfers);
     pageKey = res.pageKey;
@@ -76,6 +77,11 @@ async function readTxs(
       const rc = byId.get(j * 2 + 1);
       if (!tx || !rc || String(tx.from).toLowerCase() !== me) return;
       known.set(parseInt(tx.nonce, 16), parseInt(tx.blockNumber, 16));
+      // EIP-7702: a self-sponsored authorization uses the next nonce without being a tx of its own.
+      for (const a of tx.authorizationList ?? []) {
+        const an = parseInt(a.nonce, 16);
+        if (an === parseInt(tx.nonce, 16) + 1) known.set(an, -1); // -1: nonce used by an authorization, not a tx
+      }
       const fee = BigInt(rc.gasUsed ?? 0) * BigInt(rc.effectiveGasPrice ?? tx.gasPrice ?? 0) + BigInt(rc.l1Fee ?? 0);
       const input: string = tx.input ?? '0x';
       out.push({
@@ -133,8 +139,8 @@ async function fillNonceGaps(
     if (known.has(n)) { n++; continue; }
     const a = n;
     while (n < n1 && !known.has(n)) n++;
-    const lo = a > n0 && known.has(a - 1) ? known.get(a - 1)! : startBlock;
-    const hi = n < n1 && known.has(n) ? known.get(n)! : endBlock;
+    const lo = a > n0 && (known.get(a - 1) ?? -1) >= 0 ? known.get(a - 1)! : startBlock; // -1 marks an authorization nonce
+    const hi = n < n1 && (known.get(n) ?? -1) >= 0 ? known.get(n)! : endBlock;
     runs.push({ lo, hi, cLo: a, cHi: n });
   }
   const hashes = new Map<string, number>();
@@ -218,7 +224,8 @@ export async function fetchAlchemyChain(
     }
   }
   for (const t of all) if (!tsOf.has(t.hash)) tsOf.set(t.hash, start); // last resort: keep it inside the period
-  const hashes = [...tsOf.keys()];
+  // Cost cap: read at most 6,000 receipts per chain (the count still comes from the nonce, so it stays exact).
+  const hashes = [...tsOf.keys()].slice(0, 6000);
   if (hashes.length > 200) onNote?.(`reading ${hashes.length} tx receipts`);
 
   // Batch-fetch each tx and receipt; keep only txs the wallet itself signed.
@@ -287,5 +294,8 @@ export async function fetchAlchemyChain(
   }
 
   txs.sort((a, b) => a.ts - b.ts);
-  return { chain: cfg.key, signedCount, txs, moves, source: 'Alchemy', partial: txs.length < signedCount };
+  // The nonce counts 7702 authorizations too; they aren't transactions, so take them back out.
+  const authNonces = [...known.values()].filter((b) => b === -1).length;
+  const sent = Math.max(txs.length, signedCount - authNonces);
+  return { chain: cfg.key, signedCount: sent, txs, moves, source: 'Alchemy', partial: txs.length < sent };
 }

@@ -303,6 +303,9 @@ export async function compute(
   const trips = bridgeTxs.length;
   const nightShare = night / detailed;
   let type: ReceiptData['type'];
+  if (total === 0)
+    type = { name: 'BLANK PAPER', blurb: 'Nothing signed in 2026 yet. The printer is warm whenever you are.', facts: [{ label: 'TXS SIGNED', value: '0' }] };
+  else
   if (trips >= 15 && chainsActive >= 3)
     type = { name: 'BRIDGE HOPPER', blurb: 'Liquidity follows you. You never stayed on one chain long enough to get comfortable.', facts: [{ label: 'CROSSINGS', value: String(trips) }, { label: 'CHAINS ACTIVE', value: `${chainsActive}` }, { label: 'TOP BRIDGE', value: bridges[0]?.name ?? '-' }] };
   else if (contractsDeployed >= 3)
@@ -340,7 +343,7 @@ export async function compute(
     favRoute: fav ? { from: fav[0].split('→')[0], to: fav[0].split('→')[1], count: fav[1] } : null,
     rhythm: {
       months: monthCounts.map((count, i) => ({ label: MON[i], count })),
-      loudestMonth: { label: ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'][loudest], count: monthCounts[loudest] },
+      loudestMonth: total === 0 ? { label: '-', count: 0 } : { label: ['JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE', 'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'][loudest], count: monthCounts[loudest] },
       busiestWeekday: DAYS[wd.indexOf(Math.max(...wd))],
       busiestHour: hr.indexOf(Math.max(...hr)),
       nightShare

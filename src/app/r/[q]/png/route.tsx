@@ -68,6 +68,7 @@ function Lead({ label, value, size, accent }: { label: string; value: string; si
 
 export async function GET(req: Request, { params }: { params: Promise<{ q: string }> }) {
   const q = decodeURIComponent((await params).q);
+  if (!q || q.length > 120) return new Response('Enter an ENS name, a Basename, a .sol name or an address.', { status: 400 });
   const url = new URL(req.url);
   const format = url.searchParams.get('format') === 'wide' ? 'wide' : 'story';
   const download = url.searchParams.get('download') === '1';

@@ -1,5 +1,6 @@
 import { buildReceipt } from '@/lib/build.ts';
 import { admitScan, allowFresh, clientIp, LimitError } from '@/lib/guard.ts';
+import { scrub } from '@/lib/sanitize.ts';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -13,7 +14,12 @@ export async function GET(req: Request) {
   const enc = new TextEncoder();
   const stream = new ReadableStream({
     async start(controller) {
-      const send = (o: unknown) => controller.enqueue(enc.encode(JSON.stringify(o) + '\n'));
+      // Single exit point: free-text fields (progress notes, errors) are scrubbed of URLs and key values.
+      const send = (o: any) => {
+        if (o && typeof o.note === 'string') o = { ...o, note: scrub(o.note) };
+        if (o && typeof o.message === 'string') o = { ...o, message: scrub(o.message) };
+        controller.enqueue(enc.encode(JSON.stringify(o) + '\n'));
+      };
       try {
         if (!q || q.length > 120) throw new Error('Enter an ENS name, a Basename, a .sol name or an address.');
         const data = await buildReceipt(q, send, { fresh, admit: () => admitScan(ip) });

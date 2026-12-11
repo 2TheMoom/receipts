@@ -24,12 +24,13 @@ export async function resolveInput(input: string): Promise<{ address: string; na
   const isSns = /\.sol$/i.test(q);
   if (SOLANA_ADDRESS.test(q) || isSns) return { address: await resolveSolana(q), name: isSns ? q.toLowerCase() : null, solana: true };
   const client = ethClient();
-  if (isAddress(q)) {
+  // strict:false accepts all-lowercase / all-uppercase addresses (no EIP-55 checksum), which people paste too.
+  if (isAddress(q, { strict: false })) {
     const address = getAddress(q);
     const name = await client.getEnsName({ address }).catch(() => null);
     return { address, name };
   }
-  if (!/^[^\s]+\.[a-z]+$/i.test(q)) throw new Error('Enter an ENS name, a Basename or a 0x address.');
+  if (!/^[^\s]+\.[a-z]+$/i.test(q)) throw new Error('Enter an ENS name, a Basename, a .sol name, or an EVM or Solana address.');
   const address = await client.getEnsAddress({ name: normalize(q) });
   if (!address) throw new Error(`${q} does not resolve to an address.`);
   return { address: getAddress(address), name: q.toLowerCase() };

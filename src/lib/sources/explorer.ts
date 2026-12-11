@@ -48,12 +48,19 @@ export async function blockAt(cfg: ChainConfig, ts: number): Promise<number> {
   return n;
 }
 
-/** Pages through an Etherscan-style account list (capped at 10k rows per window) by moving startblock forward. */
-async function listAll(cfg: ChainConfig, action: string, address: string, startblock: number): Promise<any[]> {
+/**
+ * Pages through an Etherscan-style account list (capped at 10k rows per window) by moving startblock forward.
+ * Cost cap for whale wallets: at most 3 windows (30k rows); `cut` reports whether rows were left unread.
+ */
+async function listAll(cfg: ChainConfig, action: string, address: string, startblock: number, cut?: { truncated: boolean }): Promise<any[]> {
   const rows: any[] = [];
   const seen = new Set<string>();
   let from = startblock;
-  for (let guard = 0; guard < 20; guard++) {
+  for (let guard = 0; ; guard++) {
+    if (guard === 3) {
+      if (cut) cut.truncated = true;
+      break;
+    }
     const r = await call(cfg, { module: 'account', action, address, startblock: from, endblock: 999999999, sort: 'asc', page: 1, offset: 10000 });
     if (!Array.isArray(r.result)) {
       if (r.status === '0' && /no (transactions|token transfers|records)/i.test(String(r.message) + String(r.result))) break;
@@ -78,7 +85,8 @@ export async function fetchExplorerChain(cfg: ChainConfig, address: string, star
   const startBlock = await kvOnce(`startblock:${cfg.key}:${start}`, () => blockAt(cfg, start));
   const inPeriod = (ts: number) => ts >= start && ts < end;
 
-  const raw = await listAll(cfg, 'txlist', me, startBlock);
+  const cut = { truncated: false };
+  const raw = await listAll(cfg, 'txlist', me, startBlock, cut);
   const txs: Tx[] = raw
     .filter((t) => String(t.from).toLowerCase() === me && inPeriod(Number(t.timeStamp)))
     .map((t) => {
@@ -144,6 +152,6 @@ export async function fetchExplorerChain(cfg: ChainConfig, address: string, star
     txs,
     moves,
     source: cfg.source.kind === 'etherscan' ? 'Etherscan' : 'Blockscout',
-    partial: false
+    partial: cut.truncated
   };
 }

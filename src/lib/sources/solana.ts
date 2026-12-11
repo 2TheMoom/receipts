@@ -63,7 +63,8 @@ export async function fetchSolana(address: string, start: number, end: number, o
   // 1) every signature touching the address in the period (newest first, 1,000 per page)
   const sigs: { signature: string; blockTime: number; err: unknown }[] = [];
   let before: string | undefined;
-  for (let guard = 0; guard < 200; guard++) {
+  // Cost cap: list at most 20k signatures.
+  for (let guard = 0; guard < 20; guard++) {
     const r: any = await rpc({ jsonrpc: '2.0', id: 1, method: 'getSignaturesForAddress', params: [address, { limit: 1000, ...(before ? { before } : {}) }] });
     const page: any[] = r.result ?? [];
     if (!page.length) break;

@@ -77,6 +77,8 @@ export function Experience({ q }: { q: string }) {
   const onButton = () => {
     if (error) return window.location.reload();
     if (!data) return;
+    // Nothing signed this year: skip the eight empty lines and go straight to the blank receipt.
+    if (data.volume.total === 0) return setStep((s) => (s === 9 ? 0 : 9));
     setStep((s) => (s === 9 ? 0 : s + 1));
   };
 
@@ -167,7 +169,11 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
       <div className="spot ink">
         <span className="kicker">READY TO PRINT</span>
         <span className="big">{displayName(d)}</span>
-        <span style={{ lineHeight: 1.6 }}>8 lines from {int(d.volume.total)} transactions on {d.chainsActive} chains{d.hyperliquid ? ', plus Hyperliquid' : ''}. Press the button on the printer.</span>
+        <span style={{ lineHeight: 1.6 }}>
+          {d.volume.total === 0
+            ? 'No transactions signed in 2026 yet, on any chain we read. Press the button for a blank receipt.'
+            : `8 lines from ${int(d.volume.total)} transactions on ${d.chainsActive} chains${d.hyperliquid ? ', plus Hyperliquid' : ''}. Press the button on the printer.`}
+        </span>
       </div>
     );
   if (step === 1) {
