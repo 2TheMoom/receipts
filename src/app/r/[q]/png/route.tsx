@@ -82,7 +82,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
   const lines = summaryLines(d).filter((l) => l.no !== '08');
   const who = displayName(d);
   const headers = {
-    'cache-control': 'public, max-age=3600',
+    // s-maxage: Vercel's edge serves repeat fetches (X/Discord preview bots) instantly instead of re-rendering.
+    'cache-control': 'public, max-age=3600, s-maxage=21600, stale-while-revalidate=86400',
     ...(download ? { 'content-disposition': `attachment; filename="receipts-2026-${who.replace(/[^a-z0-9.-]/gi, '_')}-${format}.png"` } : {})
   };
 
