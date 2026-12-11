@@ -52,3 +52,18 @@ export async function kvOnce<T>(key: string, make: () => Promise<T>): Promise<T>
   await kvSet(key, v, 60 * 60 * 24 * 365);
   return v;
 }
+
+/** Atomic counter with expiry (rate limiting). */
+export async function kvIncr(key: string, ttlSeconds: number): Promise<number> {
+  try {
+    if (URL_ && TOKEN) {
+      const n = Number(await upstash(['INCR', `receipts:${key}`]));
+      if (n === 1) await upstash(['EXPIRE', `receipts:${key}`, String(ttlSeconds)]);
+      return n;
+    }
+  } catch {}
+  const m = memory.get(key);
+  const n = (m && m.exp > Date.now() ? Number(m.v) : 0) + 1;
+  memory.set(key, { v: n, exp: m && m.exp > Date.now() ? m.exp : Date.now() + ttlSeconds * 1000 });
+  return n;
+}

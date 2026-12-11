@@ -97,7 +97,7 @@ export async function compute(
   const appOf = (t: Tx): Label | null => {
     const lifi = lifiOf(t);
     if (lifi?.app) return { name: lifi.app, kind: lifi.kind === 'lifi-bridge' ? 'Bridge' : 'DEX', source: 'LI.FI event' };
-    return labelOf(t);
+    return labelOf(t) ?? (t.appHint ? { name: t.appHint.name, kind: t.appHint.kind, source: 'behavior' } : null);
   };
   /** The bridge protocol that carried the funds, if this tx was a bridge. */
   const bridgeOf = (t: Tx): string | null => {
@@ -116,6 +116,7 @@ export async function compute(
     const sel = t.selector ? SELECTORS[t.selector] : null;
     if (t.created) return 'Deployed a contract';
     if (bridgeOf(t)) return 'Bridged';
+    if (appOf(t)?.name === 'Airdrop claims') return 'Claimed';
     if (!t.selector) return 'Sent';
     if (lifiOf(t)?.kind === 'lifi-swap') return 'Swapped';
     if (sel === 'approve' || sel === 'setApprovalForAll') return 'Approved';

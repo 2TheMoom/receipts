@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ImageResponse } from 'next/og';
 import { buildReceipt } from '@/lib/build.ts';
+import { admitScan, clientIp, LimitError } from '@/lib/guard.ts';
 import { displayName, summaryLines } from '@/lib/format.ts';
 
 export const runtime = 'nodejs';
@@ -70,7 +71,12 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
   const url = new URL(req.url);
   const format = url.searchParams.get('format') === 'wide' ? 'wide' : 'story';
   const download = url.searchParams.get('download') === '1';
-  const d = await buildReceipt(q);
+  let d;
+  try {
+    d = await buildReceipt(q, () => {}, { admit: () => admitScan(clientIp(req)) });
+  } catch (e) {
+    return new Response(e instanceof LimitError ? e.message : 'Could not print this receipt.', { status: e instanceof LimitError ? 429 : 400 });
+  }
   const lines = summaryLines(d).filter((l) => l.no !== '08');
   const who = displayName(d);
   const headers = {

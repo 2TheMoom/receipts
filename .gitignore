@@ -8,3 +8,6 @@ next-env.d.ts
 probe.log
 *.log
 .cache-*.json
+
+.vercel
+.env*

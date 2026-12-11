@@ -39,7 +39,11 @@ const TTL = 60 * 60 * 6; // 6 hours: a year of history barely moves; ?fresh=1 fo
 const readCache = (address: string) => kvGet<ReceiptData>(`receipt:v2:${address.toLowerCase()}`);
 const writeCache = (d: ReceiptData) => kvSet(`receipt:v2:${d.address.toLowerCase()}`, d, TTL);
 
-export async function buildReceipt(input: string, onProgress: (p: Progress) => void = () => {}, opts: { fresh?: boolean } = {}): Promise<ReceiptData> {
+export async function buildReceipt(
+  input: string,
+  onProgress: (p: Progress) => void = () => {},
+  opts: { fresh?: boolean; admit?: () => Promise<() => void> } = {}
+): Promise<ReceiptData> {
   const { address, name, solana } = await resolveInput(input);
   onProgress({ type: 'resolve', input, address, name });
   if (!opts.fresh) {
@@ -49,8 +53,16 @@ export async function buildReceipt(input: string, onProgress: (p: Progress) => v
       return cached;
     }
   }
+  // A new scan costs RPC credits: the caller's rate limiter decides whether it may start.
+  const release = opts.admit ? await opts.admit() : () => {};
+  try {
+    return solana ? await buildSolana(address, name, onProgress) : await scanEvm(address, name, onProgress);
+  } finally {
+    release();
+  }
+}
 
-  if (solana) return buildSolana(address, name, onProgress);
+async function scanEvm(address: string, name: string | null, onProgress: (p: Progress) => void): Promise<ReceiptData> {
   const failed: ChainKey[] = [];
   const ALCHEMY_FALLBACK: Record<string, string> = { ethereum: 'eth-mainnet', arbitrum: 'arb-mainnet', polygon: 'polygon-mainnet' };
   const readChain = async (cfg: (typeof CHAINS)[number]): Promise<ChainData | null> => {

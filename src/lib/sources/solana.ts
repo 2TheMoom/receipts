@@ -1,6 +1,7 @@
 import { Connection } from '@solana/web3.js';
 import { fetchJson, throttled, mapLimit } from '../http.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
+import type { TxEvent } from '../events.ts';
 
 export const SOLANA_ADDRESS = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 
@@ -25,6 +26,16 @@ const INFRA = new Set([
   'KeccakSecp256k11111111111111111111111111111',
   'Ed25519SigVerify111111111111111111111111111'
 ]);
+
+/** Bridge protocols recognized when an unknown program calls them internally (program-id prefixes). */
+const SOL_BRIDGE_INNER: [string, string][] = [
+  ['CCTPV2', 'Circle CCTP'],
+  ['CCTPiPYPc6AsJuwueEnWgSgucamXDZwBd53dQ11YiKX3', 'Circle CCTP'],
+  ['CCTPmbSD7gX1bxKPAmg77w8oFzNFpaQiQUWD43TKaecd', 'Circle CCTP'],
+  ['worm2ZoG2kUd4vFXhvjh93UUH596ayRfgQ2MgjNMTth', 'Wormhole'],
+  ['wormDTUJ6AWPNvk59vGQbDvGJmqbDTdgWgAqcLBCgUb', 'Wormhole'],
+  ['src5qyZHqTqecJV4aY6Cb6zDZLMDzrDKKezs22MPHr4', 'deBridge']
+];
 
 const MINTS: Record<string, string> = {
   EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 'USDC',
@@ -99,6 +110,18 @@ export async function fetchSolana(address: string, start: number, end: number, o
       if (solDelta > 0) moves.push({ chain: 'solana', hash: sig, ts, token: 'native', symbol: 'SOL', kind: 'erc20', amount: solDelta / 1e9, dir: 'in', counterparty: '', mint: false });
       const programs: string[] = (t.transaction.message.instructions ?? []).map((ix: any) => ix.programId).filter(Boolean);
       const app = programs.find((p) => !INFRA.has(p)) ?? null;
+      // What the tx did, for programs without a public name: inner programs + logged instruction names.
+      const inner = new Set<string>();
+      for (const g of t.meta?.innerInstructions ?? []) for (const ix of g.instructions ?? []) if (ix.programId) inner.add(ix.programId);
+      const ixNames = (t.meta?.logMessages ?? []).map((l: string) => /^Program log: Instruction: (\w+)/.exec(l)?.[1]).filter(Boolean) as string[];
+      const via = [...inner].find((p) => SOL_BRIDGE_INNER.some(([prefix]) => p.startsWith(prefix)));
+      const viaName = via ? SOL_BRIDGE_INNER.find(([prefix]) => via.startsWith(prefix))![1] : null;
+      const events: TxEvent[] = [];
+      let appHint: Tx['appHint'] = undefined;
+      if (viaName) events.push({ kind: 'bridge', bridge: viaName });
+      else if (ixNames.some((n) => /bridge|^deposit(native|token)$/i.test(n))) events.push({ kind: 'bridge', bridge: app ? `Bridge ${app.slice(0, 4)}…` : 'Bridge' });
+      if (ixNames.some((n) => /claim/i.test(n))) appHint = { name: 'Airdrop claims', kind: 'Other' };
+      else if (ixNames.length && ixNames.every((n) => /withdrawexcesslamports|closeaccount|burn|getaccountdatasize|initialize/i.test(n))) appHint = { name: 'Account cleanup', kind: 'Infra' };
       txs.push({
         chain: 'solana',
         hash: sig,
@@ -107,9 +130,11 @@ export async function fetchSolana(address: string, start: number, end: number, o
         valueWei: (BigInt(Math.max(0, -solDelta)) * 1_000_000_000n).toString(), // lamports scaled to 18 decimals
         feeWei: (BigInt(fee) * 1_000_000_000n).toString(),
         selector: app ? 'solana' : null,
-        method: null,
+        method: ixNames.find((n) => !/getaccountdatasize|initialize|createtokenaccount|transfer/i.test(n)) ?? null,
         ok: !t.meta?.err,
-        created: null
+        created: null,
+        events,
+        appHint
       });
     }
     done += chunk.length;

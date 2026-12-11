@@ -13,6 +13,7 @@ export interface Tx {
   ok: boolean;
   created: string | null; // deployed contract address
   events?: import('./events.ts').TxEvent[]; // app/bridge facts decoded from logs
+  appHint?: { name: string; kind: 'Other' | 'Infra' }; // behavior-based label when the contract/program has no public name
 }
 
 /** A token movement touching the wallet, from any tx (signed or not). */
