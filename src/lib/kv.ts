@@ -67,3 +67,23 @@ export async function kvIncr(key: string, ttlSeconds: number): Promise<number> {
   memory.set(key, { v: n, exp: m && m.exp > Date.now() ? m.exp : Date.now() + ttlSeconds * 1000 });
   return n;
 }
+
+/**
+ * Shared per-second rate limit across every server instance (Upstash), e.g. Etherscan's free tier allows
+ * 5 calls/s per key in total. Waits for a free slot in the current second; without Upstash it is a no-op
+ * (the per-process throttle in http.ts still applies).
+ */
+export async function acquireSlot(key: string, perSecond: number): Promise<void> {
+  if (!URL_ || !TOKEN) return;
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const sec = Math.floor(Date.now() / 1000);
+    try {
+      const n = Number(await upstash(['INCR', `receipts:slot:${key}:${sec}`]));
+      if (n === 1) upstash(['EXPIRE', `receipts:slot:${key}:${sec}`, '5']).catch(() => {});
+      if (n <= perSecond) return;
+    } catch {
+      return; // store unreachable: don't block the scan
+    }
+    await new Promise((r) => setTimeout(r, 1000 - (Date.now() % 1000) + 10));
+  }
+}

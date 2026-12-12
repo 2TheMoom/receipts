@@ -37,15 +37,24 @@ export async function compute(
   // ---- labels for every contract the wallet called ----
   onStep?.('naming the contracts you used');
   const tokenSet = new Set(moves.filter((m) => m.token !== 'native').map((m) => `${m.chain}:${m.token}`));
-  const targets = new Map<string, { chain: ChainKey; addr: string; plain: boolean }>();
+  const targets = new Map<string, { chain: ChainKey; addr: string; plain: boolean; n: number }>();
   for (const t of txs) {
     if (!t.to) continue;
     const k = `${t.chain}:${t.to}`;
     const prev = targets.get(k);
-    targets.set(k, { chain: t.chain, addr: t.to, plain: (prev ? prev.plain : true) && !t.selector });
+    targets.set(k, { chain: t.chain, addr: t.to, plain: (prev ? prev.plain : true) && !t.selector, n: (prev?.n ?? 0) + 1 });
   }
   const labels = new Map<string, Label | null>();
-  await mapLimit([...targets.entries()], 4, async ([k, v]) => {
+  // Time budget: name only the 60 most-used contracts (plus known addresses, which cost nothing). A wallet like
+  // vitalik.eth touches hundreds of one-off contracts; naming them all took longer than the 300s request limit.
+  const NAME_BUDGET = 60;
+  const ranked = [...targets.entries()].sort((a, b) => b[1].n - a[1].n);
+  const lookupSet = new Set(ranked.filter(([k]) => !tokenSet.has(k)).slice(0, NAME_BUDGET).map(([k]) => k));
+  await mapLimit(ranked, 4, async ([k, v]) => {
+    if (!tokenSet.has(k) && !v.plain && !lookupSet.has(k)) {
+      labels.set(k, curated(v.chain, v.addr));
+      return;
+    }
     if (tokenSet.has(k)) {
       const sym = moves.find((m) => `${m.chain}:${m.token}` === k)?.symbol ?? 'token';
       labels.set(k, { name: sym, kind: 'Token', source: 'token transfers' });
@@ -165,7 +174,8 @@ export async function compute(
       hash: f.hash,
       ts: f.ts,
       action: describe(f),
-      via: l ? (fb && fb !== l.name ? `${l.name} (${fb})` : l.name) : fb ?? (f.to ? short(f.to) : null),
+      // "via" names an app or bridge; a plain send or a token transfer has none (the token is already in "paid").
+      via: l && l.kind !== 'Token' ? (fb && fb !== l.name ? `${l.name} (${fb})` : l.name) : fb ?? (f.selector && f.to && !l ? short(f.to) : null),
       paid: paidParts.length ? paidParts.slice(0, 2).join(' + ') : null,
       got: gotParts.length ? gotParts.slice(0, 2).join(' + ') : null,
       feeUsd: weiToUsd(f.feeWei, f.chain, f.ts),
@@ -275,7 +285,7 @@ export async function compute(
       if (!big || c.usd > big.usd) {
         const l = appOf(t);
         const b = bridgeOf(t);
-        const via = l ? (b && b !== l.name ? `${l.name} (${b})` : l.name) : b;
+        const via = l && l.kind !== 'Token' ? (b && b !== l.name ? `${l.name} (${b})` : l.name) : b;
         const verb = describe(t);
         big = { usd: c.usd, label: c.label, detail: `${verb}${via ? ` via ${via}` : ''} on ${chainByKey(t.chain).label}`, date: fmtDate(t.ts), hash: t.hash, chain: t.chain };
       }
@@ -284,7 +294,8 @@ export async function compute(
   // Only count tokens and mints from txs the wallet signed: airdropped spam doesn't count.
   const own = moves.filter((m) => signed.has(`${m.chain}:${m.hash}`));
   const tokensTouched = new Set(own.filter((m) => m.kind === 'erc20' && m.token !== 'native').map((m) => `${m.chain}:${m.token}`)).size;
-  const nftsMinted = own.filter((m) => m.mint && m.dir === 'in' && m.kind !== 'erc20').reduce((s, m) => s + m.amount, 0);
+  // Count mints, not copies: an ERC-1155 mint can carry an enormous quantity (one wallet showed 494,784,361).
+  const nftsMinted = own.filter((m) => m.mint && m.dir === 'in' && m.kind !== 'erc20').length;
   const contractsDeployed = txs.filter((t) => t.created).length;
   const days = [...perDayMap.keys()].sort();
   let streak = 0, best = 0, prev = '';

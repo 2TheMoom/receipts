@@ -1,7 +1,7 @@
 import { fetchJson, throttled } from './http.ts';
 import { chainByKey } from './chains.ts';
 import { onchainLabel } from './onchain-names.ts';
-import { kvGet, kvSet } from './kv.ts';
+import { acquireSlot, kvGet, kvSet } from './kv.ts';
 import type { ChainKey } from './types.ts';
 
 export type Kind = 'DEX' | 'Bridge' | 'Lending' | 'Staking' | 'NFT' | 'Identity' | 'Social' | 'Wallet' | 'Infra' | 'Token' | 'Other';
@@ -121,16 +121,19 @@ export function classify(raw: string): Label | null {
 
 // ---------- name lookups ----------
 
+const GENERIC_NAME = /^(contract|token|tokens|erc20|erc721|erc1155|nft|main|test|implementation|logic|router|swap ?router|wallet|vault|pool|factory|minter|airdrop|claim|staking|proxy|diamond|multisig|forwarder|executor|receiver|helper|lib|library)$/i;
+
 async function etherscanName(chainId: number, addr: string): Promise<string | null> {
   const key = process.env.ETHERSCAN_API_KEY;
   if (!key) return null;
   const get = (a: string) =>
-    throttled('etherscan', 240, () =>
-      fetchJson(`https://api.etherscan.io/v2/api?chainid=${chainId}&module=contract&action=getsourcecode&address=${a}&apikey=${key}`, {}, {
+    throttled('etherscan', 240, async () => {
+      await acquireSlot('etherscan', 4); // same shared budget as the tx lists
+      return fetchJson(`https://api.etherscan.io/v2/api?chainid=${chainId}&module=contract&action=getsourcecode&address=${a}&apikey=${key}`, {}, {
         retries: 4,
         retryOn: (b) => b && b.status === '0' && /rate limit/i.test(String(b.result))
-      })
-    );
+      });
+    });
   const r: any = await get(addr);
   const row = Array.isArray(r.result) ? r.result[0] : null;
   if (!row || !row.ContractName) return null;
@@ -284,9 +287,11 @@ export async function labelFor(chain: ChainKey, addr: string): Promise<Label | n
   const hit = classify(raw);
   if (hit) return hit;
   const name = displayName(raw);
+  // Placeholder names ("Contract", "Token", "ERC20", "Main"...) say nothing about the app: treat as unnamed.
+  if (!name || GENERIC_NAME.test(name)) return null;
   // "StakingVaultManager" -> "Staking Vault Manager" (keeps acronyms like "ERC" or "V3" together)
-  const readable = name?.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
-  return readable ? { name: readable, kind: 'Other', source: `name: ${raw}` } : null;
+  const readable = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return { name: readable, kind: 'Other', source: `name: ${raw}` };
 }
 
 export const SELECTORS: Record<string, string> = {

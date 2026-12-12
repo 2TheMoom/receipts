@@ -99,7 +99,7 @@ async function scanEvm(address: string, name: string | null, onProgress: (p: Pro
           // Explorer down or rate-limited: fall back to Alchemy (exact count + transfers).
           const slug = cfg.source.kind === 'blockscout' ? cfg.source.fallback : ALCHEMY_FALLBACK[cfg.key];
           if (!slug) throw e;
-          note('explorer busy, using Alchemy');
+          note(`explorer busy (${String((e as Error).message).slice(0, 90)}), using Alchemy`);
           d = await fetchAlchemyChain(cfg, address, PERIOD_START, PERIOD_END, note, { slug, transfers: true });
         }
       }

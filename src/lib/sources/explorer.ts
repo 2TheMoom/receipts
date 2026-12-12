@@ -2,7 +2,7 @@ import { fetchJson, throttled } from '../http.ts';
 import type { ChainConfig } from '../chains.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
 import type { RawLog } from '../events.ts';
-import { kvOnce } from '../kv.ts';
+import { acquireSlot, kvOnce } from '../kv.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
@@ -34,12 +34,16 @@ async function call(cfg: ChainConfig, params: Record<string, string | number>): 
   const { url, key, gap } = endpoint(cfg, params);
   // Optimism has an Alchemy fallback, so fail fast there; Plume has none, so be patient.
   const retries = cfg.source.kind === 'blockscout' ? (cfg.source.fallback ? 1 : 4) : 5;
-  return throttled(key, gap, () =>
-    fetchJson(url, {}, {
+  return throttled(key, gap, async () => {
+    // Shared across all instances: Etherscan and Blockscout free tiers both allow 5 calls/s per key in total.
+    if (key === 'etherscan') await acquireSlot('etherscan', 4);
+    if (key === 'blockscout-pro') await acquireSlot('blockscout-pro', 4);
+    return fetchJson(url, {}, {
       retries,
+      timeoutMs: 55000, // huge spam-token lists (e.g. vitalik.eth) can take 30s+ on explorers
       retryOn: (b) => b && b.status === '0' && typeof b.result === 'string' && /rate limit|try again|timeout/i.test(b.result)
-    })
-  );
+    });
+  });
 }
 
 export async function blockAt(cfg: ChainConfig, ts: number): Promise<number> {
