@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ImageResponse } from 'next/og';
 import { lastPrintedReceipt } from '@/lib/build.ts';
-import { displayName, summaryLines } from '@/lib/format.ts';
+import { dateShort, displayName, summaryLines } from '@/lib/format.ts';
 
 export const runtime = 'nodejs';
 const HOST = (() => { try { return new URL(process.env.NEXT_PUBLIC_SITE_URL ?? '').host || 'receipts.olumi.xyz'; } catch { return 'receipts.olumi.xyz'; } })();
@@ -117,6 +117,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
     ...(download ? { 'content-disposition': `attachment; filename="receipts-2026-${who.replace(/[^a-z0-9.-]/gi, '_')}-${format}.png"` } : {})
   };
 
+  // Receipts printed before the year ends cover up to the day they were printed.
+  const upTo = dateShort(Math.min(d.generatedAt, d.period.to - 1));
   if (format === 'story') {
     const W = 1080, P = 780;
     return new ImageResponse(
@@ -132,7 +134,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
                 <span style={{ fontWeight: 800, fontSize: 30, letterSpacing: 16 }}>RECEIPTS</span>
                 <span style={{ fontWeight: 800, fontSize: who.length > 16 ? 44 : 60 }}>{who}</span>
-                <span style={{ fontSize: 26, color: C.muted }}>01 JAN to 31 DEC 2026 · {d.chainsActive} chains</span>
+                <span style={{ fontSize: 26, color: C.muted }}>01 JAN to {upTo} 2026 · {d.chainsActive} chains</span>
               </div>
               <div style={{ display: 'flex', borderTop: `4px dashed ${C.ink}` }} />
               {lines.map((l) => <Lead key={l.no} label={l.label} value={l.value} size={30} />)}
@@ -163,7 +165,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
                 <span style={{ fontWeight: 800, fontSize: 20, letterSpacing: 8 }}>RECEIPTS</span>
                 <span style={{ fontSize: 15, letterSpacing: 2, color: C.muted }}>MY 2026 ONCHAIN</span>
                 <span style={{ marginTop: 22, fontWeight: 800, fontSize: who.length > 14 ? 30 : 40 }}>{who}</span>
-                <span style={{ fontSize: 15, color: C.muted }}>{d.chainsActive} chains · 01 JAN to 31 DEC 2026</span>
+                <span style={{ fontSize: 15, color: C.muted }}>{d.chainsActive} chains · 01 JAN to {upTo} 2026</span>
                 <div style={{ display: 'flex', flex: 1 }} />
                 <div style={{ display: 'flex' }}>
                   <Stamp text={d.type.name} size={28} />
