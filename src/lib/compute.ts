@@ -37,13 +37,18 @@ export async function compute(
   // ---- labels for every contract the wallet called ----
   onStep?.('naming the contracts you used');
   const tokenSet = new Set(moves.filter((m) => m.token !== 'native').map((m) => `${m.chain}:${m.token}`));
-  const targets = new Map<string, { chain: ChainKey; addr: string; plain: boolean; n: number }>();
+  const targets = new Map<string, { chain: ChainKey; addr: string; plain: boolean; n: number; erc20: boolean }>();
+  // transfer / approve / transferFrom: the target is a token, not an app.
+  const ERC20_CALLS = new Set(['0xa9059cbb', '0x095ea7b3', '0x23b872dd']);
   for (const t of txs) {
     if (!t.to) continue;
     const k = `${t.chain}:${t.to}`;
     const prev = targets.get(k);
-    targets.set(k, { chain: t.chain, addr: t.to, plain: (prev ? prev.plain : true) && !t.selector, n: (prev?.n ?? 0) + 1 });
+    const erc20 = (prev ? prev.erc20 : true) && !!t.selector && ERC20_CALLS.has(t.selector);
+    targets.set(k, { chain: t.chain, addr: t.to, plain: (prev ? prev.plain : true) && !t.selector, n: (prev?.n ?? 0) + 1, erc20 });
   }
+  // A whale's token-transfer list can be capped before it reaches every token the wallet called: catch those too.
+  for (const [k, v] of targets) if (v.erc20) tokenSet.add(k);
   const labels = new Map<string, Label | null>();
   // Time budget: name only the 60 most-used contracts (plus known addresses, which cost nothing). A wallet like
   // vitalik.eth touches hundreds of one-off contracts; naming them all took longer than the 300s request limit.
@@ -262,9 +267,16 @@ export async function compute(
   const monthCounts = new Array(12).fill(0);
   const wd = new Array(7).fill(0);
   const hr = new Array(24).fill(0);
+  // Chains itemized only in part carry exact per-month counts from the nonce; the rest count their txs.
+  const exactMonths = new Set<string>();
+  for (const c of chains) {
+    if (!c.monthly) continue;
+    exactMonths.add(c.chain);
+    c.monthly.forEach((v, i) => (monthCounts[i] += v));
+  }
   for (const t of txs) {
     const d = new Date(t.ts * 1000);
-    monthCounts[d.getUTCMonth()]++;
+    if (!exactMonths.has(t.chain)) monthCounts[d.getUTCMonth()]++;
     wd[d.getUTCDay()]++;
     hr[d.getUTCHours()]++;
   }

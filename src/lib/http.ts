@@ -23,19 +23,44 @@ export async function throttled<T>(key: string, minGapMs: number, fn: () => Prom
   }
 }
 
+/**
+ * One budget for all Alchemy traffic in this process, across chains and concurrent scans, weighted by batch size.
+ * Alchemy limits compute units per second per account; without this, two whale scans tripped HTTP 429 on whole chains.
+ * A 429 pauses every Alchemy call briefly instead of letting each request retry into the wall at once.
+ */
+const ALCHEMY_CALLS_PER_SEC = 250;
+const gate = { tokens: ALCHEMY_CALLS_PER_SEC, last: Date.now(), pausedUntil: 0 };
+async function alchemyGate(weight: number): Promise<void> {
+  const w = Math.min(weight, ALCHEMY_CALLS_PER_SEC);
+  for (;;) {
+    const now = Date.now();
+    if (now < gate.pausedUntil) { await new Promise((r) => setTimeout(r, gate.pausedUntil - now)); continue; }
+    gate.tokens = Math.min(ALCHEMY_CALLS_PER_SEC, gate.tokens + ((now - gate.last) / 1000) * ALCHEMY_CALLS_PER_SEC);
+    gate.last = now;
+    if (gate.tokens >= w) { gate.tokens -= w; return; }
+    await new Promise((r) => setTimeout(r, Math.ceil(((w - gate.tokens) / ALCHEMY_CALLS_PER_SEC) * 1000)));
+  }
+}
+const isAlchemy = (url: string) => url.includes('.g.alchemy.com/');
+
 export async function fetchJson<T = any>(
   url: string,
   init: RequestInit = {},
   opts: { retries?: number; timeoutMs?: number; retryOn?: (body: any) => boolean } = {}
 ): Promise<T> {
   const retries = opts.retries ?? 3;
+  const alchemy = isAlchemy(url);
+  let weight = 1;
+  if (alchemy && typeof init.body === 'string' && init.body.startsWith('[')) weight = Math.max(1, (init.body.match(/"jsonrpc"/g) ?? []).length);
   let lastErr: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
+    if (alchemy) await alchemyGate(weight);
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30000);
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal, headers: { accept: 'application/json', ...(init.headers ?? {}) } });
       const text = await res.text();
+      if (res.status === 429 && alchemy) gate.pausedUntil = Math.max(gate.pausedUntil, Date.now() + 1000 * 2 ** attempt);
       if (res.status === 429 || res.status >= 500) throw new Error(`HTTP ${res.status}: ${text.slice(0, 120)}`);
       let body: any;
       try {
@@ -44,6 +69,11 @@ export async function fetchJson<T = any>(
         throw new Error(`Non-JSON response (HTTP ${res.status}): ${text.slice(0, 120)}`);
       }
       if (opts.retryOn && opts.retryOn(body)) throw new Error(`Retryable body: ${JSON.stringify(body).slice(0, 160)}`);
+      // Alchemy throttles items inside a batch too (HTTP 200, per-item 429): pause and resend, keeping the last answer.
+      if (alchemy && Array.isArray(body) && attempt < retries && body.some((x: any) => x?.error?.code === 429)) {
+        gate.pausedUntil = Math.max(gate.pausedUntil, Date.now() + 1000 * 2 ** attempt);
+        throw new Error('HTTP 429 inside batch');
+      }
       return body as T;
     } catch (e) {
       lastErr = e;

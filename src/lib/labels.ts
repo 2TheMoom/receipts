@@ -51,6 +51,10 @@ const CURATED: Record<string, Label & { chain?: ChainKey }> = {
 
 const PATTERNS: [RegExp, string, Kind][] = [
   [/delegator|eip7702|7702/i, 'Your smart account', 'Wallet'],
+  // Raw names of proxies arrive as "<Proxy> <Implementation>", so these match the last word.
+  [/(^|\s)SingleOwnerMSCA$/i, 'Smart account', 'Wallet'], // Circle's modular smart account
+  // USDT0 (LayerZero OFT for Tether): its adapter on Ethereum and the token elsewhere carry these names.
+  [/(^|\s)O(Adapter)?Upgradeable$/, 'USDT0', 'Bridge'],
   [/permit2proxy/i, 'LI.FI', 'Bridge'],
   [/(^|\s)Hyp[A-Z]\w*|[Hh]yperlane|[Ww]arp[Rr]oute/, 'Hyperlane', 'Bridge'],
   [/merkldistributor|merkle?distributor|\bdistributor\b/i, 'Airdrop claims', 'Other'],
@@ -267,7 +271,7 @@ export async function labelFor(chain: ChainKey, addr: string): Promise<Label | n
     const n = await solanaProgramName(addr);
     if (!n) return null;
     if (/merkle|distributor|airdrop/i.test(n)) return { name: 'Airdrop claims', kind: 'Other', source: `idl: ${n}` };
-    return classify(n) ?? { name: n.replace(/_/g, ' ').replace(/w/g, (ch) => ch.toUpperCase()), kind: 'Other', source: `idl: ${n}` };
+    return classify(n) ?? { name: n.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase()), kind: 'Other', source: `idl: ${n}` };
   }
   const fixed = curated(chain, addr);
   if (fixed) return fixed;

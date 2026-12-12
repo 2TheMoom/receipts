@@ -59,13 +59,15 @@ async function readTxs(
   hashes: string[],
   tsOf: Map<string, number>,
   known: Map<number, number>,
-  progress?: (done: number) => void
+  progress?: (done: number) => void,
+  stopAt = Infinity
 ): Promise<Tx[]> {
   const out: Tx[] = [];
   const chunks: string[][] = [];
   for (let i = 0; i < hashes.length; i += 50) chunks.push(hashes.slice(i, i + 50));
   let done = 0;
   await mapLimit(chunks, 4, async (chunk) => {
+    if (Date.now() > stopAt) return; // soft deadline: keep what we have, the count stays exact
     const batch = chunk.flatMap((h, j) => [
       { jsonrpc: '2.0', id: j * 2, method: 'eth_getTransactionByHash', params: [h] },
       { jsonrpc: '2.0', id: j * 2 + 1, method: 'eth_getTransactionReceipt', params: [h] }
@@ -121,7 +123,8 @@ async function fillNonceGaps(
   n0: number,
   n1: number,
   known: Map<number, number>,
-  onProgress: (found: number) => void
+  onProgress: (found: number) => void,
+  stopAt = Infinity
 ): Promise<{ hashes: { hash: string; block: number; ts: number }[]; complete: boolean; sponsoredAuths: number; authBlocks: number[] }> {
   type Node = { lo: number; hi: number; cLo: number; cHi: number };
   // Runs of consecutive missing nonces, each bounded by the blocks of its known neighbours.
@@ -143,24 +146,26 @@ async function fillNonceGaps(
     const split = frontier.filter((x) => x.cHi > x.cLo && x.hi > x.lo);
     for (const x of frontier) if (x.cHi > x.cLo && x.hi === x.lo) blocks.set(x.lo, (blocks.get(x.lo) ?? 0) + x.cHi - x.cLo);
     if (!split.length) break;
-    if (spent + split.length > NONCE_BUDGET) { complete = false; break; }
+    if (spent + split.length > NONCE_BUDGET || Date.now() > stopAt) { complete = false; break; }
     spent += split.length;
-    // One level of the bisection for every open run, as batched JSON-RPC (100 calls per request).
+    // One level of the bisection for every open run, as batched JSON-RPC (50 calls per request).
     const mids = split.map((x) => Math.floor((x.lo + x.hi) / 2));
-    const counts: number[] = [];
-    for (let i = 0; i < mids.length; i += 100) {
-      const chunk = mids.slice(i, i + 100);
-      const res: any[] = await rpc(slug, chunk.map((b, j) => ({ jsonrpc: '2.0', id: j, method: 'eth_getTransactionCount', params: [me, hex(b)] })));
-      const byId = new Map((Array.isArray(res) ? res : []).map((r) => [r.id, r.result]));
-      chunk.forEach((_, j) => {
-        const v = byId.get(j);
-        if (typeof v !== 'string') throw new Error('nonce lookup failed');
-        counts.push(parseInt(v, 16));
-      });
+    const counts: (number | undefined)[] = new Array(mids.length);
+    // Under load Alchemy fails single items of a batch (compute-unit throttling): retry just those, with backoff.
+    let todo = mids.map((_, i) => i);
+    for (let attempt = 0; todo.length && attempt < 4; attempt++) {
+      if (attempt) await new Promise((r) => setTimeout(r, 400 * 2 ** attempt));
+      for (let i = 0; i < todo.length; i += 50) {
+        const chunk = todo.slice(i, i + 50);
+        const res: any[] = await rpc(slug, chunk.map((k) => ({ jsonrpc: '2.0', id: k, method: 'eth_getTransactionCount', params: [me, hex(mids[k])] }))).catch(() => []);
+        for (const r of Array.isArray(res) ? res : []) if (typeof r?.result === 'string') counts[r.id] = parseInt(r.result, 16);
+      }
+      todo = todo.filter((k) => counts[k] === undefined);
     }
+    if (todo.length) throw new Error(`nonce lookup failed for ${todo.length} blocks`);
     frontier = split.flatMap((x, i) => {
       const mid = mids[i];
-      const c = Math.min(x.cHi, Math.max(x.cLo, counts[i])); // known neighbours' nonces are clamped away
+      const c = Math.min(x.cHi, Math.max(x.cLo, counts[i]!)); // known neighbours' nonces are clamped away
       return [{ lo: x.lo, hi: mid, cLo: x.cLo, cHi: c }, { lo: mid + 1, hi: x.hi, cLo: c, cHi: x.cHi }];
     });
   }
@@ -194,7 +199,8 @@ export async function fetchAlchemyChain(
   start: number,
   end: number,
   onNote?: (n: string) => void,
-  override?: { slug: string; transfers: boolean }
+  override?: { slug: string; transfers: boolean },
+  stopAt = Infinity
 ): Promise<ChainData> {
   const src = override ?? (cfg.source.kind === 'alchemy' ? cfg.source : null);
   if (!src) throw new Error(`${cfg.key} has no Alchemy network`);
@@ -250,18 +256,18 @@ export async function fetchAlchemyChain(
   const known = new Map<number, number>(); // nonce -> block
   const txs = await readTxs(slug, cfg, me, hashes, tsOf, known, (done) => {
     if (hashes.length > 200) onNote?.(`receipts ${done}/${hashes.length}`);
-  });
+  }, stopAt);
 
   // Txs that moved no tokens (approvals, check-ins, failed calls) never show up in asset transfers.
   // On Base, Coinbase's free SQL API lists every tx by sender: read just the ones we haven't seen.
-  if (cfg.key === 'base' && cdpEnabled() && txs.length < signedCount) {
+  if (cfg.key === 'base' && cdpEnabled() && txs.length < signedCount && Date.now() < stopAt) {
     try {
       onNote?.('finding silent txs (Coinbase SQL)');
       const seen = new Set(txs.map((t) => t.hash.toLowerCase()));
       const missing = (await baseSentTxs(me, start, end)).filter((r) => !seen.has(r.hash));
       if (missing.length) {
         const ts = new Map(missing.map((r) => [r.hash, r.ts]));
-        txs.push(...(await readTxs(slug, cfg, me, missing.map((r) => r.hash), ts, known, (done) => onNote?.(`silent txs ${done}/${missing.length}`))));
+        txs.push(...(await readTxs(slug, cfg, me, missing.map((r) => r.hash), ts, known, (done) => onNote?.(`silent txs ${done}/${missing.length}`), stopAt)));
       }
     } catch (e) {
       onNote?.(`silent txs skipped: ${String((e as Error).message).slice(0, 120)}`);
@@ -269,10 +275,11 @@ export async function fetchAlchemyChain(
   }
   let sponsoredAuths = 0;
   // Elsewhere the nonce says how many are missing and between which blocks: bisect it to find each one.
-  if (txs.length < signedCount) {
+  if (txs.length < signedCount && Date.now() < stopAt) {
     try {
       onNote?.(`finding ${signedCount - txs.length} silent txs`);
-      const { hashes: found, complete, sponsoredAuths: sa, authBlocks } = await fillNonceGaps(slug, me, startBlock, endBlock, n0, n1, known, (k) => onNote?.(`silent txs found ${k}`));
+      const { hashes: found, complete, sponsoredAuths: sa, authBlocks } = await fillNonceGaps(slug, me, startBlock, endBlock, n0, n1, known, (k) => onNote?.(`silent txs found ${k}`), stopAt);
+      if (!complete) onNote?.('silent tx search stopped at its cost cap');
       if (complete && sa) {
         sponsoredAuths = sa;
         onNote?.(`${sa} nonce(s) used by sponsored 7702 authorizations (block ${authBlocks.join(', ')})`);
@@ -281,7 +288,7 @@ export async function fetchAlchemyChain(
       const fresh = found.filter((f) => !seen.has(f.hash));
       if (fresh.length) {
         const ts = new Map(fresh.map((f) => [f.hash, f.ts]));
-        txs.push(...(await readTxs(slug, cfg, me, fresh.map((f) => f.hash), ts, known)));
+        txs.push(...(await readTxs(slug, cfg, me, fresh.map((f) => f.hash), ts, known, undefined, stopAt)));
       }
     } catch (e) {
       onNote?.(`silent txs skipped: ${String((e as Error).message).slice(0, 160)}`);

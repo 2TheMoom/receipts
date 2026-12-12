@@ -38,6 +38,8 @@ export interface ChainData {
   moves: TokenMove[];
   source: string;
   partial: boolean;
+  authNonces?: number; // nonces spent by self-sponsored 7702 upgrades (explorer lists can't show them)
+  monthly?: number[]; // exact txs signed per month (from the nonce), when txs is only a partial list
 }
 
 export type Progress =
