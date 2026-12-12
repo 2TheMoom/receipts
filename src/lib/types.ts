@@ -12,6 +12,7 @@ export interface Tx {
   method: string | null; // decoded method name when the source gives one
   ok: boolean;
   created: string | null; // deployed contract address
+  block?: number; // block number, when the source gives it (used for log-index fallbacks)
   events?: import('./events.ts').TxEvent[]; // app/bridge facts decoded from logs
   appHint?: { name: string; kind: 'Other' | 'Infra' }; // behavior-based label when the contract/program has no public name
 }

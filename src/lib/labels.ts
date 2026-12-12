@@ -1,8 +1,7 @@
-import fs from 'node:fs';
-import path from 'node:path';
 import { fetchJson, throttled } from './http.ts';
 import { chainByKey } from './chains.ts';
 import { onchainLabel } from './onchain-names.ts';
+import { kvGet, kvSet } from './kv.ts';
 import type { ChainKey } from './types.ts';
 
 export type Kind = 'DEX' | 'Bridge' | 'Lending' | 'Staking' | 'NFT' | 'Identity' | 'Social' | 'Wallet' | 'Infra' | 'Token' | 'Other';
@@ -74,7 +73,7 @@ const PATTERNS: [RegExp, string, Kind][] = [
   [/aerodrome/i, 'Aerodrome', 'DEX'],
   [/velodrome/i, 'Velodrome', 'DEX'],
   [/aggregationrouter|1inch/i, '1inch', 'DEX'],
-  [/exchangeproxy|zeroex|settler/i, '0x', 'DEX'],
+  [/exchangeproxy|zeroex|settler|allowanceholder/i, '0x', 'DEX'],
   [/metaaggregationrouter|kyber/i, 'KyberSwap', 'DEX'],
   [/openocean/i, 'OpenOcean', 'DEX'],
   [/odos/i, 'Odos', 'DEX'],
@@ -121,26 +120,6 @@ export function classify(raw: string): Label | null {
 
 // ---------- name lookups ----------
 
-const CACHE_FILE = path.join(process.cwd(), '.cache', 'contract-names.json');
-let cache: Record<string, string | null> | null = null;
-function loadCache() {
-  if (cache) return cache;
-  try {
-    cache = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-  } catch {
-    cache = {};
-  }
-  return cache!;
-}
-function saveCache() {
-  try {
-    fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
-    fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 1));
-  } catch {
-    /* read-only filesystem in some hosts: cache stays in memory */
-  }
-}
-
 async function etherscanName(chainId: number, addr: string): Promise<string | null> {
   const key = process.env.ETHERSCAN_API_KEY;
   if (!key) return null;
@@ -180,15 +159,25 @@ async function sourcifyName(chainId: number, addr: string): Promise<string | nul
 
 /** Verified contract name for an address, trying the best source for its chain, then the same address elsewhere. */
 async function lookupName(chain: ChainKey, addr: string): Promise<string | null> {
-  const c = loadCache();
-  const k = `${chain}:${addr}`;
-  if (k in c) return c[k];
+  // Shared cache (Upstash on Vercel): names for 30 days; "no name yet" only for 1 day, so contracts verified later get picked up.
+  const k = `name:${chain}:${addr}`;
+  const hit = await kvGet<{ n: string | null }>(k);
+  if (hit) return hit.n;
+  const name = await lookupNameUncached(chain, addr);
+  await kvSet(k, { n: name }, name ? 60 * 60 * 24 * 30 : 60 * 60 * 24);
+  return name;
+}
+
+async function lookupNameUncached(chain: ChainKey, addr: string): Promise<string | null> {
   const id = chainByKey(chain).id;
   let name: string | null = null;
   try {
     const cfg = chainByKey(chain);
     if (cfg.source.kind === 'etherscan') name = await etherscanName(id, addr);
     else name = await sourcifyName(id, addr);
+    // Etherscan's free tier serves verified contract names on many more chains than it serves tx lists
+    // (HyperEVM, BNB, Avalanche, Monad, Berachain, Linea, Unichain, Abstract...): ask the chain's own explorer.
+    if (!name && cfg.source.kind !== 'etherscan' && id > 0) name = await etherscanName(id, addr);
     // Many protocols deploy at the same address on every chain: borrow the name from a chain we can read.
     if (!name && cfg.source.kind !== 'etherscan') name = (await etherscanName(1, addr)) ?? (await etherscanName(42161, addr));
     // Optimism's explorer has a tight hourly quota, so it is the last resort.
@@ -196,8 +185,6 @@ async function lookupName(chain: ChainKey, addr: string): Promise<string | null>
   } catch {
     name = null;
   }
-  c[k] = name;
-  saveCache();
   return name;
 }
 
@@ -296,7 +283,9 @@ export async function labelFor(chain: ChainKey, addr: string): Promise<Label | n
   const hit = classify(raw);
   if (hit) return hit;
   const name = displayName(raw);
-  return name ? { name, kind: 'Other', source: `name: ${raw}` } : null;
+  // "StakingVaultManager" -> "Staking Vault Manager" (keeps acronyms like "ERC" or "V3" together)
+  const readable = name?.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2');
+  return readable ? { name: readable, kind: 'Other', source: `name: ${raw}` } : null;
 }
 
 export const SELECTORS: Record<string, string> = {

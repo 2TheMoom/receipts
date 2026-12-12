@@ -36,6 +36,8 @@ const BRIDGE_TOPICS = new Map<string, string>(
     ] as const
   ).map(([sig, name]) => [toEventSelector(`event ${sig}`).toLowerCase(), name])
 );
+/** LI.FI event topics, for log-index lookups when a receipt is no longer available from RPC. */
+export const LIFI_TOPICS = [LIFI_STARTED, LIFI_SWAP];
 export const INTERESTING_TOPICS = new Set([LIFI_STARTED.toLowerCase(), LIFI_SWAP.toLowerCase(), ...BRIDGE_TOPICS.keys()]);
 
 export function appFromIntegrator(integrator: string): string {

@@ -1,5 +1,5 @@
-import { createPublicClient, getAddress, http, isAddress } from 'viem';
-import { mainnet } from 'viem/chains';
+import { createPublicClient, getAddress, http, isAddress, toCoinType } from 'viem';
+import { base, mainnet } from 'viem/chains';
 import { normalize } from 'viem/ens';
 import { EVM_CHAINS as CHAINS, PERIOD_END, PERIOD_START } from './chains.ts';
 import { fetchSolana, resolveSolana, SOLANA_ADDRESS } from './sources/solana.ts';
@@ -27,7 +27,10 @@ export async function resolveInput(input: string): Promise<{ address: string; na
   // strict:false accepts all-lowercase / all-uppercase addresses (no EIP-55 checksum), which people paste too.
   if (isAddress(q, { strict: false })) {
     const address = getAddress(q);
-    const name = await client.getEnsName({ address }).catch(() => null);
+    // ENS primary name first, then a Basename (ENSIP-19 reverse record for Base, via mainnet's universal resolver).
+    const name =
+      (await client.getEnsName({ address }).catch(() => null)) ??
+      (await client.getEnsName({ address, coinType: toCoinType(base.id) }).catch(() => null));
     return { address, name };
   }
   if (!/^[^\s]+\.[a-z]+$/i.test(q)) throw new Error('Enter an ENS name, a Basename, a .sol name, or an EVM or Solana address.');

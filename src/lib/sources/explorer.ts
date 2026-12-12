@@ -1,6 +1,7 @@
 import { fetchJson, throttled } from '../http.ts';
 import type { ChainConfig } from '../chains.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
+import type { RawLog } from '../events.ts';
 import { kvOnce } from '../kv.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
@@ -102,7 +103,8 @@ export async function fetchExplorerChain(cfg: ChainConfig, address: string, star
         selector: input && input.length >= 10 ? input.slice(0, 10).toLowerCase() : null,
         method: t.functionName ? String(t.functionName).split('(')[0] || null : null,
         ok: String(t.isError) !== '1',
-        created: !t.to && t.contractAddress ? String(t.contractAddress).toLowerCase() : null
+        created: !t.to && t.contractAddress ? String(t.contractAddress).toLowerCase() : null,
+        block: Number(t.blockNumber) || undefined
       };
     });
 
@@ -154,4 +156,19 @@ export async function fetchExplorerChain(cfg: ChainConfig, address: string, star
     source: cfg.source.kind === 'etherscan' ? 'Etherscan' : 'Blockscout',
     partial: cut.truncated
   };
+}
+
+/**
+ * Event logs straight from the explorer's index, for txs whose receipts pruned RPC nodes no longer serve
+ * (e.g. Sei). Looks up each LI.FI topic in the tx's own block and keeps the logs from that tx.
+ */
+export async function explorerLogsForTx(cfg: ChainConfig, block: number, hash: string, topics: string[]): Promise<RawLog[]> {
+  const out: RawLog[] = [];
+  for (const topic0 of topics) {
+    const r = await call(cfg, { module: 'logs', action: 'getLogs', fromBlock: block, toBlock: block, topic0 }).catch(() => null);
+    for (const l of Array.isArray(r?.result) ? r.result : []) {
+      if (String(l.transactionHash).toLowerCase() === hash.toLowerCase()) out.push({ address: String(l.address).toLowerCase(), topics: l.topics, data: l.data });
+    }
+  }
+  return out;
 }

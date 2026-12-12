@@ -314,7 +314,7 @@ function Hyper({ d }: { d: ReceiptData }) {
   return (
     <div className="lead" style={{ fontSize: 13 }}>
       <span>HYPERLIQUID</span><span className="dots" />
-      <span style={{ fontWeight: 700 }}>{int(h.trades)} trades · {usd(h.volumeUsd)}</span>
+      <span style={{ fontWeight: 700 }}>{h.trades > 0 ? `${int(h.trades)} trades · ${usd(h.volumeUsd)}` : `${int(h.transfers)} transfers`}</span>
     </div>
   );
 }
@@ -370,7 +370,10 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
       <MoreChains d={d} shown={8} />
       {d.hyperliquid && (
         <span>
-          <b>Hyperliquid:</b> {int(d.hyperliquid.trades)} trades, {usd(d.hyperliquid.volumeUsd)} volume{d.hyperliquid.topCoins[0] ? `, mostly ${d.hyperliquid.topCoins[0].coin}` : ''}.
+          <b>Hyperliquid:</b>{' '}
+          {d.hyperliquid.trades > 0
+            ? `${int(d.hyperliquid.trades)} trades, ${usd(d.hyperliquid.volumeUsd)} volume${d.hyperliquid.topCoins[0] ? `, mostly ${d.hyperliquid.topCoins[0].coin}` : ''}.`
+            : `${int(d.hyperliquid.transfers)} transfers in or out, no trades.`}
         </span>
       )}
     </>,
