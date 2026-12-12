@@ -1,4 +1,4 @@
-import { kvIncr } from './kv.ts';
+import { kvAddFloat, kvGetMany, kvIncr } from './kv.ts';
 
 /**
  * Spend protection for the public site. Only NEW scans count (cached receipts are free):
@@ -28,8 +28,37 @@ export function allowFresh(req: Request): boolean {
 
 export class LimitError extends Error {}
 
+/**
+ * CPU budget. The site runs on Vercel Hobby: 4 active-CPU hours per rolling 30 days for the whole team, and going
+ * over pauses every project (503) until someone intervenes. Scans spend almost all of it, so they get a budget:
+ * at most SCAN_CPU_BUDGET_SECONDS over the last 30 days (default 2.5 h, leaving 1.5 h for pages, share cards and
+ * the team's other projects) and SCAN_CPU_DAY_SECONDS in one UTC day (default 50 min, so a launch spike can't
+ * spend the month). Usage is recorded per day in Upstash after each scan.
+ */
+const CPU_BUDGET_S = Number(process.env.SCAN_CPU_BUDGET_SECONDS ?? 9000);
+const CPU_DAY_S = Number(process.env.SCAN_CPU_DAY_SECONDS ?? 3000);
+const dayKey = (t: number) => `cpu:${new Date(t).toISOString().slice(0, 10)}`;
+// Charge the instance's CPU since the last charge, so overlapping scans on one instance are counted once.
+let lastCpu = process.cpuUsage();
+function chargeCpu(): void {
+  const d = process.cpuUsage(lastCpu);
+  lastCpu = process.cpuUsage();
+  kvAddFloat(dayKey(Date.now()), (d.user + d.system) / 1e6, 31 * 86400).catch(() => {});
+}
+
+async function cpuBudgetLeft(): Promise<{ day: number; month: number }> {
+  const now = Date.now();
+  const keys = Array.from({ length: 30 }, (_, i) => dayKey(now - i * 86_400_000));
+  const vals = await kvGetMany<number>(keys).catch(() => [] as (number | null)[]);
+  const used = vals.map((v) => Number(v) || 0);
+  return { day: CPU_DAY_S - (used[0] ?? 0), month: CPU_BUDGET_S - used.reduce((s, v) => s + v, 0) };
+}
+
 /** Call right before starting a new (uncached) scan. Returns a release function. */
 export async function admitScan(ip: string): Promise<() => void> {
+  const left = await cpuBudgetLeft();
+  if (left.day <= 0 || left.month <= 0)
+    throw new LimitError("Today's paper roll is used up. Receipts already printed still open; new ones print again tomorrow (UTC).");
   const hour = Math.floor(Date.now() / 3_600_000);
   const [perIp, global] = await Promise.all([kvIncr(`rl:ip:${ip}:${hour}`, 3700), kvIncr(`rl:all:${hour}`, 3700)]);
   if (perIp > SCANS_PER_IP_HOUR) throw new LimitError('You have printed a lot of new receipts this hour. Try again in a bit; receipts already printed still open instantly.');
@@ -38,7 +67,10 @@ export async function admitScan(ip: string): Promise<() => void> {
   running++;
   let released = false;
   return () => {
-    if (!released) running--;
+    if (!released) {
+      running--;
+      chargeCpu();
+    }
     released = true;
   };
 }

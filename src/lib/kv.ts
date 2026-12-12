@@ -40,6 +40,15 @@ export async function kvGet<T>(key: string): Promise<T | null> {
   return null;
 }
 
+/** Adds a (fractional) amount to a counter that expires after ttlSeconds. */
+export async function kvAddFloat(key: string, amount: number, ttlSeconds: number): Promise<void> {
+  if (!URL_ || !TOKEN || !(amount > 0)) return;
+  try {
+    await upstash(['INCRBYFLOAT', `receipts:${key}`, amount.toFixed(3)]);
+    await upstash(['EXPIRE', `receipts:${key}`, String(ttlSeconds)]);
+  } catch {}
+}
+
 /** Several keys in one Upstash command (MGET); memory hits are served without a round trip. */
 export async function kvGetMany<T>(keys: string[]): Promise<(T | null)[]> {
   const out: (T | null)[] = keys.map((k) => {
