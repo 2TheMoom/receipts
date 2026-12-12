@@ -37,8 +37,24 @@ export async function resolveInput(input: string): Promise<{ address: string; na
 }
 
 const TTL = 60 * 60 * 6; // 6 hours: a year of history barely moves; ?fresh=1 forces a rescan
+const LAST_TTL = 60 * 60 * 24 * 60; // "last printed" copy for share cards: 60 days
 const readCache = (address: string) => kvGet<ReceiptData>(`receipt:v2:${address.toLowerCase()}`);
-const writeCache = (d: ReceiptData) => kvSet(`receipt:v2:${d.address.toLowerCase()}`, d, TTL);
+/** Live copy (6h, drives rescans) + last-printed copy (60 days, drives share cards so they never wait on a scan). */
+async function saveReceipt(key: string, d: ReceiptData, ttl: number) {
+  await Promise.all([kvSet(`receipt:v2:${key}`, d, ttl), kvSet(`receipt:last:${key}`, d, LAST_TTL)]);
+}
+const writeCache = (d: ReceiptData) => saveReceipt(d.address.toLowerCase(), d, TTL);
+
+/**
+ * For share cards and link previews: the freshest receipt we already have, of any age. Never starts a scan,
+ * so a bot fetching a card gets an answer in milliseconds. Null if this address has never been printed.
+ */
+export async function lastPrintedReceipt(input: string): Promise<{ data: ReceiptData | null; label: string }> {
+  const { address, name, solana } = await resolveInput(input);
+  const key = (solana ? `sol:${address}` : address).toLowerCase();
+  const data = (await kvGet<ReceiptData>(`receipt:v2:${key}`)) ?? (await kvGet<ReceiptData>(`receipt:last:${key}`));
+  return { data, label: name ?? `${address.slice(0, 6)}…${address.slice(-4)}` };
+}
 
 export async function buildReceipt(
   input: string,
@@ -108,7 +124,7 @@ async function scanEvm(address: string, name: string | null, onProgress: (p: Pro
   );
   // A chain that failed is retried sooner: cache for 15 minutes instead of 6 hours.
   if (!failed.length) await writeCache(data);
-  else await kvSet(`receipt:v2:${address.toLowerCase()}`, data, 15 * 60);
+  else await saveReceipt(address.toLowerCase(), data, 15 * 60);
   return data;
 }
 
@@ -124,6 +140,6 @@ async function buildSolana(address: string, name: string | null, onProgress: (p:
   onProgress({ type: 'chain', chain: 'solana', status: 'done', count: d.signedCount });
   const prices = await loadPrices(PERIOD_START, ['solana']);
   const data = await compute(address, name, d.signedCount ? [d] : [], [], prices, null, 1, { from: PERIOD_START, to: PERIOD_END }, (label) => onProgress({ type: 'step', label }));
-  await kvSet(`receipt:v2:sol:${address.toLowerCase()}`, data, TTL);
+  await saveReceipt(`sol:${address}`.toLowerCase(), data, TTL);
   return data;
 }

@@ -1,8 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { ImageResponse } from 'next/og';
-import { buildReceipt } from '@/lib/build.ts';
-import { admitScan, clientIp, LimitError } from '@/lib/guard.ts';
+import { lastPrintedReceipt } from '@/lib/build.ts';
 import { displayName, summaryLines } from '@/lib/format.ts';
 
 export const runtime = 'nodejs';
@@ -67,18 +66,49 @@ function Lead({ label, value, size, accent }: { label: string; value: string; si
   );
 }
 
+/** Card for an address that hasn't been printed yet: the receipt with "?" values and the wallet's name. */
+async function invitationCard(label: string, format: 'story' | 'wide') {
+  const W = format === 'wide' ? 1200 : 1080;
+  const H = format === 'wide' ? 675 : 1920;
+  const rows = ['FIRST TX', 'TXS SIGNED', 'GAS PAID', 'TOP DAPP', 'TOP BRIDGE', 'YOUR TYPE'];
+  const s = format === 'wide' ? 1 : 1.6;
+  return new ImageResponse(
+    (
+      <div style={{ width: W, height: H, background: C.counter, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', fontFamily: 'JetBrains Mono', color: C.ink, gap: 26 * s }}>
+        <span style={{ fontSize: 22 * s, letterSpacing: 4, color: C.muted }}>MY 2026 ONCHAIN</span>
+        <div style={{ display: 'flex', flexDirection: 'column', width: 460 * s }}>
+          <Zig width={460 * s} />
+          <div style={{ display: 'flex', flexDirection: 'column', background: C.paper, padding: `${26 * s}px ${30 * s}px`, gap: 14 * s, fontSize: 18 * s }}>
+            <span style={{ fontWeight: 800, letterSpacing: 8, alignSelf: 'center', fontSize: 18 * s }}>RECEIPTS</span>
+            <span style={{ fontWeight: 800, alignSelf: 'center', fontSize: (label.length > 16 ? 24 : 32) * s }}>{label}</span>
+            <div style={{ display: 'flex', borderTop: `3px dashed ${C.ink}` }} />
+            {rows.map((r) => <Lead key={r} label={r} value="?" size={18 * s} />)}
+          </div>
+          <Zig width={460 * s} flip />
+        </div>
+        <span style={{ fontSize: 20 * s, color: '#3E3C38' }}>print it at {HOST}</span>
+      </div>
+    ),
+    { width: W, height: H, fonts: await loadFonts(), headers: { 'cache-control': 'public, max-age=300, s-maxage=300' } }
+  );
+}
+
 export async function GET(req: Request, { params }: { params: Promise<{ q: string }> }) {
   const q = decodeURIComponent((await params).q);
   if (!q || q.length > 120) return new Response('Enter an ENS name, a Basename, a .sol name or an address.', { status: 400 });
   const url = new URL(req.url);
   const format = url.searchParams.get('format') === 'wide' ? 'wide' : 'story';
   const download = url.searchParams.get('download') === '1';
-  let d;
+  // Cards never start a scan: they use the last printed receipt (any age), so link-preview bots get an answer
+  // in milliseconds. An address nobody has printed yet gets an invitation card instead.
+  let found;
   try {
-    d = await buildReceipt(q, () => {}, { admit: () => admitScan(clientIp(req)) });
-  } catch (e) {
-    return new Response(e instanceof LimitError ? e.message : 'Could not print this receipt.', { status: e instanceof LimitError ? 429 : 400 });
+    found = await lastPrintedReceipt(q);
+  } catch {
+    return new Response('Could not read this name or address.', { status: 400 });
   }
+  if (!found.data) return invitationCard(found.label, format);
+  const d = found.data;
   const lines = summaryLines(d).filter((l) => l.no !== '08');
   const who = displayName(d);
   const headers = {
