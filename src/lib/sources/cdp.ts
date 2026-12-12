@@ -34,6 +34,8 @@ async function query(sql: string): Promise<any[]> {
   const r: any = await throttled('cdp', 550, () =>
     fetchJson(URL_, { method: 'POST', headers: { authorization: `Bearer ${bearer()}`, 'content-type': 'application/json' }, body: JSON.stringify({ sql }) }, { retries: 3, timeoutMs: 45000 })
   );
+  // A query with no matches answers {"metadata":{"rowCount":0},"result":null}, not an empty array.
+  if (r?.result == null && r?.metadata?.rowCount === 0) return [];
   if (!Array.isArray(r?.result)) throw new Error(`CDP SQL: ${JSON.stringify(r).slice(0, 200)}`);
   return r.result;
 }
