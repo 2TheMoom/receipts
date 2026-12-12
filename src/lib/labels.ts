@@ -104,6 +104,7 @@ const PATTERNS: [RegExp, string, Kind][] = [
   [/registrarcontroller|basenames|ethregistrar|l2resolver|publicresolver|\bens\b/i, 'ENS / Basenames', 'Identity'],
   [/idgateway|keygateway|idregistry|storageregistry|farcaster/i, 'Farcaster', 'Social'],
   [/^ethos|\bethos(vote|review|vouch|profile|attestation)/i, 'Ethos', 'Social'],
+  [/^legion|legion(sale|presale|prelisting)|preliquidsale/i, 'Legion', 'Other'],
   [/ctfexchange|polymarket/i, 'Polymarket', 'Other'],
   [/clanker/i, 'Clanker', 'Other'],
   [/gnosissafe|safeproxy|safel2/i, 'Safe', 'Wallet'],
