@@ -44,6 +44,9 @@ export function appFromIntegrator(integrator: string): string {
   const i = integrator.trim().toLowerCase();
   if (!i) return 'LI.FI';
   if (i.startsWith('jumper')) return 'Jumper';
+  // Integrator keys of other front ends that route through LI.FI.
+  const KNOWN: Record<string, string> = { _arbitrum: 'Arbitrum Bridge' }; // bridge.arbitrum.io's LI.FI routes
+  if (KNOWN[i]) return KNOWN[i];
   return `LI.FI (${integrator.trim()})`;
 }
 

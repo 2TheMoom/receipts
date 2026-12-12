@@ -13,7 +13,10 @@ export async function fetchHyperCore(address: string, start: number, end: number
   const user = address.toLowerCase();
   const fills: any[] = [];
   let from = start * 1000;
-  for (let guard = 0; guard < 50; guard++) {
+  let capped = false;
+  // Cost cap: 50 pages (100,000 fills). Past it, the count is shown as "100,000+" and volume covers those fills.
+  for (let guard = 0; ; guard++) {
+    if (guard === 50) { capped = true; break; }
     const page: any[] = await post({ type: 'userFillsByTime', user, startTime: from, endTime: end * 1000, aggregateByTime: false });
     if (!Array.isArray(page) || page.length === 0) break;
     fills.push(...page);
@@ -43,6 +46,7 @@ export async function fetchHyperCore(address: string, start: number, end: number
   }
   return {
     trades: fills.length,
+    tradesCapped: capped,
     volumeUsd: volume,
     feesUsd: fees,
     pnlUsd: pnl,

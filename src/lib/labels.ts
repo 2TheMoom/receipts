@@ -23,6 +23,17 @@ const CURATED: Record<string, Label & { chain?: ChainKey }> = {
   '0x1111111254eeb25477b68fb85ed929f73a960582': { name: '1inch', kind: 'DEX', source: 'curated' },
   '0xdef1c0ded9bec7f1a1670819833240f027b25eff': { name: '0x', kind: 'DEX', source: 'curated' },
   '0x0000000000000068f116a894984e2db1123eb395': { name: 'OpenSea', kind: 'NFT', source: 'curated' },
+  '0x0000000000c2d145a2526bd8c716263bfebe1a72': { name: 'OpenSea', kind: 'NFT', source: 'curated (Seaport TransferHelper)' },
+  '0x29469395eaf6f95920e59f858042f0e28d98a20b': { name: 'Blur', kind: 'NFT', source: 'curated (Blend, NFT lending)', chain: 'ethereum' },
+  // Aerodrome (Base) and Velodrome (Optimism): Voter.ve().token() reads AERO / VELO on-chain.
+  '0x16613524e02ad97edfef371bc883f2f5d6c480a5': { name: 'Aerodrome', kind: 'DEX', source: 'curated (Voter)', chain: 'base' },
+  '0x227f65131a261548b057215bb1d5ab2997964c7d': { name: 'Aerodrome', kind: 'DEX', source: 'curated (RewardsDistributor)', chain: 'base' },
+  '0xebf418fe2512e7e6bd9b87a8f0f294acdc67e6b4': { name: 'Aerodrome', kind: 'DEX', source: 'curated (VotingEscrow)', chain: 'base' },
+  '0x41c914ee0c7e1a5edcd0295623e6dc557b5abf3c': { name: 'Velodrome', kind: 'DEX', source: 'curated (Voter)', chain: 'optimism' },
+  '0x9d4736ec60715e71afe72973f7885dcbc21ea99b': { name: 'Velodrome', kind: 'DEX', source: 'curated (RewardsDistributor)', chain: 'optimism' },
+  '0xfaf8fd17d9840595845582fcb047df13f006787d': { name: 'Velodrome', kind: 'DEX', source: 'curated (VotingEscrow)', chain: 'optimism' },
+  '0x4c749d097832de2fecc989ce18fdc5f1bd76700c': { name: 'Xai', kind: 'Staking', source: 'curated (esXai)', chain: 'arbitrum' },
+  '0xf9e08660223e2dbb1c0b28c82942ab6b5e38b8e5': { name: 'Xai', kind: 'Staking', source: 'curated (PoolFactory)', chain: 'arbitrum' },
   '0x00000000000000adc04c56bf30ac9d3c0aaf14dc': { name: 'OpenSea', kind: 'NFT', source: 'curated' },
   '0x5ff137d4b0fdcd49dca30c7cf57e578a026d2789': { name: 'Smart wallet (4337)', kind: 'Infra', source: 'curated' },
   '0x0000000071727de22e5e9d8baf0edac6f37da032': { name: 'Smart wallet (4337)', kind: 'Infra', source: 'curated' },
@@ -53,6 +64,10 @@ const PATTERNS: [RegExp, string, Kind][] = [
   [/delegator|eip7702|7702/i, 'Your smart account', 'Wallet'],
   // Raw names of proxies arrive as "<Proxy> <Implementation>", so these match the last word.
   [/(^|\s)SingleOwnerMSCA$/i, 'Smart account', 'Wallet'], // Circle's modular smart account
+  [/cctp/i, 'Circle CCTP', 'Bridge'], // e.g. CctpExtension (batched depositForBurn)
+  [/wrappedtokengateway/i, 'Aave', 'Lending'], // Aave's ETH gateway
+  [/(^|\s)MetaSwap$/, 'MetaMask Swaps', 'DEX'],
+  [/(^|\s)MetaBridge$/, 'MetaMask Bridge', 'Bridge'],
   // USDT0 (LayerZero OFT for Tether): its adapter on Ethereum and the token elsewhere carry these names.
   [/(^|\s)O(Adapter)?Upgradeable$/, 'USDT0', 'Bridge'],
   [/permit2proxy/i, 'LI.FI', 'Bridge'],

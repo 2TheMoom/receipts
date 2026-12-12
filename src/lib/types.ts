@@ -98,7 +98,7 @@ export interface ReceiptData {
     activeDays: number;
   };
   type: { name: string; blurb: string; facts: { label: string; value: string }[] };
-  hyperliquid: null | { trades: number; volumeUsd: number; feesUsd: number; pnlUsd: number; transfers: number; topCoins: { coin: string; volumeUsd: number }[]; firstTs: number | null };
+  hyperliquid: null | { trades: number; tradesCapped?: boolean; volumeUsd: number; feesUsd: number; pnlUsd: number; transfers: number; topCoins: { coin: string; volumeUsd: number }[]; firstTs: number | null };
   chainsActive: number;
   chainsScanned: number;
 }

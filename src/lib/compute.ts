@@ -16,6 +16,9 @@ const fmtDate = (ts: number) => {
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 const fmtAmt = (n: number) => (n >= 1000 ? n.toLocaleString('en-US', { maximumFractionDigits: 0 }) : n >= 1 ? n.toLocaleString('en-US', { maximumFractionDigits: 2 }) : String(Number(n.toPrecision(2))));
 
+/** Bridge front ends: they count as apps, while trips go to the bridge their events name. */
+const BRIDGE_FRONTENDS = new Set(['MetaMask Bridge']);
+
 export async function compute(
   address: string,
   name: string | null,
@@ -38,8 +41,9 @@ export async function compute(
   onStep?.('naming the contracts you used');
   const tokenSet = new Set(moves.filter((m) => m.token !== 'native').map((m) => `${m.chain}:${m.token}`));
   const targets = new Map<string, { chain: ChainKey; addr: string; plain: boolean; n: number; erc20: boolean }>();
-  // transfer / approve / transferFrom: the target is a token, not an app.
-  const ERC20_CALLS = new Set(['0xa9059cbb', '0x095ea7b3', '0x23b872dd']);
+  // transfer / approve / transferFrom, and NFT setApprovalForAll / safeTransferFrom: the target is a token or a
+  // collection the wallet holds, not an app it used.
+  const ERC20_CALLS = new Set(['0xa9059cbb', '0x095ea7b3', '0x23b872dd', '0xa22cb465', '0x42842e0e', '0xb88d4fde']);
   for (const t of txs) {
     if (!t.to) continue;
     const k = `${t.chain}:${t.to}`;
@@ -132,8 +136,9 @@ export async function compute(
     if (lifi?.bridge) return lifi.bridge;
     if (lifiOf(t)) return null; // a LI.FI swap, not a bridge
     const l = labelOf(t);
-    if (l?.kind === 'Bridge') return l.name;
     const ev = t.events?.find((e) => e.kind === 'bridge');
+    // A bridge front end (e.g. MetaMask Bridge) gets app credit; the trip goes to the bridge that carried it.
+    if (l?.kind === 'Bridge') return BRIDGE_FRONTENDS.has(l.name) && ev?.bridge ? ev.bridge : l.name;
     return ev?.bridge && !swappedBack(t) ? ev.bridge : null;
   };
   const signed = new Set(txs.map((t) => `${t.chain}:${t.hash}`));
@@ -217,7 +222,7 @@ export async function compute(
     const l = appOf(t);
     if (!t.to || !t.selector) continue; // plain sends are not dapp use
     // Bridge protocols have their own list; an app that sent a bridge (e.g. Jumper) still counts as an app.
-    if (l && (['Token', 'Infra', 'Wallet'].includes(l.kind) || (l.kind === 'Bridge' && l.source !== 'LI.FI event'))) continue;
+    if (l && (['Token', 'Infra', 'Wallet'].includes(l.kind) || (l.kind === 'Bridge' && l.source !== 'LI.FI event' && !BRIDGE_FRONTENDS.has(l.name)))) continue;
     if (!l) {
       unnamedTxs++;
       continue;
@@ -321,6 +326,7 @@ export async function compute(
   // ---- 08 type ----
   const chainsActive = byChain.length;
   const dexTxs = txs.filter((t) => appOf(t)?.kind === 'DEX' && !bridgeOf(t)).length;
+  const lendTxs = txs.filter((t) => appOf(t)?.kind === 'Lending').length;
   const detailed = txs.length || 1;
   const perActiveDay = txs.length / Math.max(1, days.length);
   const trips = bridgeTxs.length;
@@ -329,12 +335,16 @@ export async function compute(
   if (total === 0)
     type = { name: 'BLANK PAPER', blurb: 'Nothing signed in 2026 yet. The printer is warm whenever you are.', facts: [{ label: 'TXS SIGNED', value: '0' }] };
   else
-  if (trips >= 15 && chainsActive >= 3)
+  // Bridging has to be a real share of the year, not just 15 crossings: active traders cross that often anyway.
+  // A wallet that minted far more than it bridged reads as a collector first.
+  if (trips >= 15 && chainsActive >= 3 && trips / Math.max(1, total) >= 0.08 && !(nftsMinted >= 100 && nftsMinted >= 2 * trips))
     type = { name: 'BRIDGE HOPPER', blurb: 'Liquidity follows you. You never stayed on one chain long enough to get comfortable.', facts: [{ label: 'CROSSINGS', value: String(trips) }, { label: 'CHAINS ACTIVE', value: `${chainsActive}` }, { label: 'TOP BRIDGE', value: bridges[0]?.name ?? '-' }] };
   else if (contractsDeployed >= 3)
     type = { name: 'BUILDER', blurb: 'You shipped. Other people interact with your contracts now.', facts: [{ label: 'CONTRACTS DEPLOYED', value: String(contractsDeployed) }, { label: 'CHAINS ACTIVE', value: `${chainsActive}` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
   else if (nftsMinted >= 25)
     type = { name: 'COLLECTOR', blurb: 'If it was mintable, you minted it. Your wallet is a gallery.', facts: [{ label: 'NFTS MINTED', value: String(nftsMinted) }, { label: 'TOKENS TOUCHED', value: String(tokensTouched) }, { label: 'ACTIVE DAYS', value: String(days.length) }] };
+  else if (lendTxs >= 20 && lendTxs / detailed >= 0.2)
+    type = { name: 'BANKER', blurb: 'Supply, borrow, repay, repeat. You ran your own balance sheet onchain.', facts: [{ label: 'LENDING MOVES', value: String(lendTxs) }, { label: 'TOP PROTOCOL', value: rankedApps.find((a) => a.kind === 'Lending')?.name ?? '-' }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
   else if (nightShare >= 0.4)
     type = { name: 'NIGHT OWL', blurb: 'The chain never sleeps and neither do you. Most of your moves land after midnight UTC.', facts: [{ label: 'NIGHT SHARE', value: `${Math.round(nightShare * 100)}%` }, { label: 'BUSIEST HOUR', value: `${String(hr.indexOf(Math.max(...hr))).padStart(2, '0')}:00 UTC` }, { label: 'TXS SIGNED', value: total.toLocaleString('en-US') }] };
   else if (dexTxs / detailed >= 0.4)
