@@ -17,18 +17,50 @@ async function upstash(cmd: unknown[]): Promise<any> {
   return (await r.json()).result;
 }
 
+/**
+ * Values that never change (block numbers, contract names, deployers) are kept in this instance's memory once read,
+ * so a warm server doesn't re-read them from Upstash on every scan. Receipts are not: they must stay fresh.
+ */
+const STABLE = /^(name|tsblock|startblock|creator):/;
+const MEMO_MS = 30 * 60 * 1000;
+
 export async function kvGet<T>(key: string): Promise<T | null> {
   const m = memory.get(key);
   if (m && m.exp > Date.now()) return m.v as T;
   try {
     if (URL_ && TOKEN) {
       const raw = await upstash(['GET', `receipts:${key}`]);
-      return raw ? (JSON.parse(raw) as T) : null;
+      const v = raw ? (JSON.parse(raw) as T) : null;
+      if (v !== null && STABLE.test(key)) memory.set(key, { v, exp: Date.now() + MEMO_MS });
+      return v;
     }
     const f = JSON.parse(fs.readFileSync(fileOf(key), 'utf8'));
     if (f.exp > Date.now()) return f.v as T;
   } catch {}
   return null;
+}
+
+/** Several keys in one Upstash command (MGET); memory hits are served without a round trip. */
+export async function kvGetMany<T>(keys: string[]): Promise<(T | null)[]> {
+  const out: (T | null)[] = keys.map((k) => {
+    const m = memory.get(k);
+    return m && m.exp > Date.now() ? (m.v as T) : null;
+  });
+  const todo = keys.map((k, i) => (out[i] === null ? i : -1)).filter((i) => i >= 0);
+  if (!todo.length) return out;
+  if (!URL_ || !TOKEN) {
+    for (const i of todo) out[i] = await kvGet<T>(keys[i]);
+    return out;
+  }
+  try {
+    const raws: (string | null)[] = await upstash(['MGET', ...todo.map((i) => `receipts:${keys[i]}`)]);
+    todo.forEach((i, j) => {
+      const v = raws?.[j] ? (JSON.parse(raws[j]!) as T) : null;
+      out[i] = v;
+      if (v !== null && STABLE.test(keys[i])) memory.set(keys[i], { v, exp: Date.now() + MEMO_MS });
+    });
+  } catch {}
+  return out;
 }
 
 export async function kvSet(key: string, v: unknown, ttlSeconds: number): Promise<void> {

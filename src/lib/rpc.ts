@@ -1,7 +1,7 @@
 import { chainByKey } from './chains.ts';
 import { fetchJson, throttled, mapLimit } from './http.ts';
 import { decodeEvents, keepLogs, LIFI_TOPICS } from './events.ts';
-import { kvOnce } from './kv.ts';
+import { kvGetMany, kvOnce } from './kv.ts';
 import type { ChainKey, Tx } from './types.ts';
 
 /** Alchemy networks for chains whose tx lists come from an explorer (their RPC is enabled on the key). */
@@ -103,10 +103,13 @@ export async function monthlyNonceCounts(chain: ChainKey, address: string, year:
   try {
     const now = Math.floor(Date.now() / 1000);
     const head = parseInt((await rpcCall(chain, { jsonrpc: '2.0', id: 1, method: 'eth_blockNumber', params: [] })).result, 16);
+    // All 13 cached boundaries in one read; only missing ones are searched (and cached) one by one.
+    const stamps = Array.from({ length: 13 }, (_, m) => Date.UTC(year, m, 1) / 1000);
+    const cached = await kvGetMany<number>(stamps.map((ts) => `tsblock:${chain}:${ts}`));
     const bounds: (number | 'latest')[] = [];
     for (let m = 0; m <= 12; m++) {
-      const ts = Date.UTC(year, m, 1) / 1000;
-      bounds.push(ts > now ? 'latest' : await firstBlockAt(chain, ts, head));
+      const ts = stamps[m];
+      bounds.push(ts > now ? 'latest' : (cached[m] ?? (await firstBlockAt(chain, ts, head))));
     }
     // Nonce just before each boundary block = txs mined before that moment.
     const res: any[] = await rpcCall(

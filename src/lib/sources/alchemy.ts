@@ -106,6 +106,19 @@ async function readTxs(
   return out;
 }
 
+/** Which of these hashes this wallet sent: one eth_getTransactionByHash each (no receipt), 100 per batch. */
+async function sentBy(slug: string, me: string, hashes: string[], stopAt = Infinity): Promise<string[]> {
+  const out: string[] = [];
+  const chunks: string[][] = [];
+  for (let i = 0; i < hashes.length; i += 100) chunks.push(hashes.slice(i, i + 100));
+  await mapLimit(chunks, 4, async (chunk) => {
+    if (Date.now() > stopAt) return;
+    const res: any[] = await rpc(slug, chunk.map((h, j) => ({ jsonrpc: '2.0', id: j, method: 'eth_getTransactionByHash', params: [h] })));
+    for (const r of Array.isArray(res) ? res : []) if (r?.result && String(r.result.from).toLowerCase() === me) out.push(chunk[r.id]);
+  });
+  return out;
+}
+
 /** Cost cap for the nonce search: eth_getTransactionCount lookups per chain (batched, so it stays fast). */
 const NONCE_BUDGET = 4000;
 
@@ -249,7 +262,10 @@ export async function fetchAlchemyChain(
   }
   for (const t of all) if (!tsOf.has(t.hash)) tsOf.set(t.hash, start); // last resort: keep it inside the period
   // Cost cap: read at most 6,000 receipts per chain (the count still comes from the nonce, so it stays exact).
-  const hashes = [...tsOf.keys()].slice(0, 6000);
+  // Outgoing transfers first: they are almost all the wallet's own txs. Incoming ones are mostly airdrops and spam,
+  // so they are only checked if the nonce says txs are still missing, and only their sender is read first.
+  const outHashes = new Set(outT.map((t) => t.hash));
+  const hashes = [...outHashes].filter((h) => tsOf.has(h)).slice(0, 6000);
   if (hashes.length > 200) onNote?.(`reading ${hashes.length} tx receipts`);
 
   // Batch-fetch each tx and receipt; keep only txs the wallet itself signed.
@@ -293,6 +309,14 @@ export async function fetchAlchemyChain(
     } catch (e) {
       onNote?.(`silent txs skipped: ${String((e as Error).message).slice(0, 160)}`);
     }
+  }
+  // Fallback when the nonce search stopped early: claims and mints the wallet sent show up as incoming transfers.
+  // Only the sender is read for those (spam is most of them); receipts only for the wallet's own.
+  if (txs.length < signedCount - sponsoredAuths && Date.now() < stopAt) {
+    const seen = new Set(txs.map((t) => t.hash.toLowerCase()));
+    const incoming = [...tsOf.keys()].filter((h) => !outHashes.has(h) && !seen.has(h.toLowerCase())).slice(0, Math.max(0, 6000 - hashes.length));
+    const mine = await sentBy(slug, me, incoming, stopAt).catch(() => []);
+    if (mine.length) txs.push(...(await readTxs(slug, cfg, me, mine, tsOf, known, undefined, stopAt)));
   }
 
   const moves: TokenMove[] = [];
