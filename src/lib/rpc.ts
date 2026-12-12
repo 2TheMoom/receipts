@@ -6,14 +6,14 @@ import type { ChainKey, Tx } from './types.ts';
 /** Alchemy networks for chains whose tx lists come from an explorer (their RPC is enabled on the key). */
 const ALCHEMY_SLUG: Record<string, string> = {
   ethereum: 'eth-mainnet', arbitrum: 'arb-mainnet', polygon: 'polygon-mainnet', optimism: 'opt-mainnet',
-  sonic: 'sonic-mainnet', sei: 'sei-mainnet', mantle: 'mantle-mainnet', megaeth: 'megaeth-mainnet'
+  sonic: 'sonic-mainnet', sei: 'sei-mainnet', mantle: 'mantle-mainnet', megaeth: 'megaeth-mainnet', arc: 'arc-mainnet'
 };
 const PUBLIC_RPC: Record<string, string> = { plume: 'https://rpc.plume.org' };
 
 export function rpcUrlFor(chain: ChainKey): string | null {
   const key = process.env.ALCHEMY_API_KEY?.trim();
   const src = chainByKey(chain).source;
-  const slug = src.kind === 'alchemy' ? src.slug : ALCHEMY_SLUG[chain];
+  const slug = src.kind === 'alchemy' ? src.slug : (ALCHEMY_SLUG[chain] ?? (src.kind === 'blockscout' ? src.fallback : undefined));
   if (slug && key) return `https://${slug}.g.alchemy.com/v2/${key}`;
   return PUBLIC_RPC[chain] ?? null;
 }

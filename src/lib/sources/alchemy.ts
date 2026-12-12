@@ -104,22 +104,14 @@ async function readTxs(
   return out;
 }
 
-async function blockTimes(slug: string, blocks: number[]): Promise<Map<number, number>> {
-  const out = new Map<number, number>();
-  for (let i = 0; i < blocks.length; i += 50) {
-    const chunk = blocks.slice(i, i + 50);
-    const res: any[] = await rpc(slug, chunk.map((b, j) => ({ jsonrpc: '2.0', id: j, method: 'eth_getBlockByNumber', params: [hex(b), false] })));
-    for (const r of Array.isArray(res) ? res : []) if (r.result) out.set(chunk[r.id], parseInt(r.result.timestamp, 16));
-  }
-  return out;
-}
-
-const TRACE_WINDOW = 5000; // Alchemy's trace_filter block-range cap
+/** Cost cap for the nonce search: eth_getTransactionCount lookups per chain (batched, so it stays fast). */
+const NONCE_BUDGET = 4000;
 
 /**
- * Finds the wallet's txs that left no asset transfer. Known (nonce, block) pairs bound each run of
- * missing nonces; bisecting on eth_getTransactionCount narrows each run down to 5,000-block windows
- * that are then pulled with trace_filter. Windows without a missing tx are never scanned.
+ * Finds the wallet's txs that left no asset transfer (approvals, check-ins, failed calls), on chains with no
+ * free explorer. The nonce counts every tx the wallet sends, so eth_getTransactionCount at a block says how many
+ * were mined by then. Known (nonce, block) pairs bound each run of missing nonces; bisecting each run, one batched
+ * round per level, pins every missing tx to its exact block, and that block's tx list gives the hash.
  */
 async function fillNonceGaps(
   slug: string,
@@ -130,10 +122,11 @@ async function fillNonceGaps(
   n1: number,
   known: Map<number, number>,
   onProgress: (found: number) => void
-): Promise<{ hash: string; block: number }[]> {
-  const count = async (b: number) => parseInt(await one(slug, 'eth_getTransactionCount', [me, hex(b)]), 16);
+): Promise<{ hashes: { hash: string; block: number; ts: number }[]; complete: boolean; sponsoredAuths: number; authBlocks: number[] }> {
+  type Node = { lo: number; hi: number; cLo: number; cHi: number };
   // Runs of consecutive missing nonces, each bounded by the blocks of its known neighbours.
-  const runs: { lo: number; hi: number; cLo: number; cHi: number }[] = [];
+  // A node means: the nonces cLo..cHi-1 were mined somewhere in blocks lo..hi.
+  let frontier: Node[] = [];
   let n = n0;
   while (n < n1) {
     if (known.has(n)) { n++; continue; }
@@ -141,33 +134,58 @@ async function fillNonceGaps(
     while (n < n1 && !known.has(n)) n++;
     const lo = a > n0 && (known.get(a - 1) ?? -1) >= 0 ? known.get(a - 1)! : startBlock; // -1 marks an authorization nonce
     const hi = n < n1 && (known.get(n) ?? -1) >= 0 ? known.get(n)! : endBlock;
-    runs.push({ lo, hi, cLo: a, cHi: n });
+    frontier.push({ lo, hi, cLo: a, cHi: n });
   }
-  const hashes = new Map<string, number>();
-  const windows: [number, number][] = [];
-  const search = async (lo: number, hi: number, cLo: number, cHi: number): Promise<void> => {
-    if (cHi <= cLo || hi < lo) return;
-    if (hi - lo + 1 <= TRACE_WINDOW) { windows.push([lo, hi]); return; }
-    const mid = Math.floor((lo + hi) / 2);
-    const cMid = Math.min(cHi, Math.max(cLo, await count(mid)));
-    await Promise.all([search(lo, mid, cLo, cMid), search(mid + 1, hi, cMid, cHi)]);
-  };
-  // Counts are "txs mined up to and including block b"; a run's lower bound block may hold the known neighbour.
-  await mapLimit(runs, 6, (r) => search(r.lo, r.hi, r.cLo, r.cHi));
-  const merged = windows.sort((a, b) => a[0] - b[0]).reduce<[number, number][]>((acc, w) => {
-    const last = acc[acc.length - 1];
-    if (last && w[0] <= last[1] + 1 && w[1] - last[0] < TRACE_WINDOW) last[1] = Math.max(last[1], w[1]);
-    else acc.push([...w]);
-    return acc;
-  }, []);
-  await mapLimit(merged, 6, async ([lo, hi]) => {
-    const traces: any[] = await one(slug, 'trace_filter', [{ fromBlock: hex(lo), toBlock: hex(hi), fromAddress: [me] }]);
-    for (const t of traces ?? []) {
-      if (t.transactionHash && (!t.traceAddress || t.traceAddress.length === 0)) hashes.set(t.transactionHash, t.blockNumber);
+  const blocks = new Map<number, number>(); // block -> how many missing nonces were used in it
+  let spent = 0;
+  let complete = true;
+  while (frontier.length) {
+    const split = frontier.filter((x) => x.cHi > x.cLo && x.hi > x.lo);
+    for (const x of frontier) if (x.cHi > x.cLo && x.hi === x.lo) blocks.set(x.lo, (blocks.get(x.lo) ?? 0) + x.cHi - x.cLo);
+    if (!split.length) break;
+    if (spent + split.length > NONCE_BUDGET) { complete = false; break; }
+    spent += split.length;
+    // One level of the bisection for every open run, as batched JSON-RPC (100 calls per request).
+    const mids = split.map((x) => Math.floor((x.lo + x.hi) / 2));
+    const counts: number[] = [];
+    for (let i = 0; i < mids.length; i += 100) {
+      const chunk = mids.slice(i, i + 100);
+      const res: any[] = await rpc(slug, chunk.map((b, j) => ({ jsonrpc: '2.0', id: j, method: 'eth_getTransactionCount', params: [me, hex(b)] })));
+      const byId = new Map((Array.isArray(res) ? res : []).map((r) => [r.id, r.result]));
+      chunk.forEach((_, j) => {
+        const v = byId.get(j);
+        if (typeof v !== 'string') throw new Error('nonce lookup failed');
+        counts.push(parseInt(v, 16));
+      });
     }
-    onProgress(hashes.size);
+    frontier = split.flatMap((x, i) => {
+      const mid = mids[i];
+      const c = Math.min(x.cHi, Math.max(x.cLo, counts[i])); // known neighbours' nonces are clamped away
+      return [{ lo: x.lo, hi: mid, cLo: x.cLo, cHi: c }, { lo: mid + 1, hi: x.hi, cLo: c, cHi: x.cHi }];
+    });
+  }
+  // Read each pinned block's txs and keep the ones this wallet sent that we haven't seen yet.
+  const seenNonce = new Set(known.keys());
+  const out: { hash: string; block: number; ts: number }[] = [];
+  // A nonce used in a block where this wallet sent nothing was spent by an EIP-7702 authorization that
+  // someone else's tx carried (a sponsored upgrade): not a tx of ours, so it comes off the count.
+  let sponsoredAuths = 0;
+  const authBlocks: number[] = [];
+  await mapLimit([...blocks], 4, async ([b, used]) => {
+    const blk = await one(slug, 'eth_getBlockByNumber', [hex(b), true]);
+    if (!blk) return;
+    let explained = 0;
+    for (const t of blk.transactions ?? []) {
+      if (String(t.from).toLowerCase() !== me) continue;
+      const nonce = parseInt(t.nonce, 16);
+      if (seenNonce.has(nonce)) continue;
+      explained += 1 + (t.authorizationList ?? []).filter((a: any) => parseInt(a.nonce, 16) === nonce + 1).length;
+      out.push({ hash: String(t.hash).toLowerCase(), block: b, ts: parseInt(blk.timestamp, 16) });
+    }
+    if (used > explained) { sponsoredAuths += used - explained; authBlocks.push(b); }
+    onProgress(out.length);
   });
-  return [...hashes.entries()].map(([hash, block]) => ({ hash, block: Number(block) }));
+  return { hashes: out, complete, sponsoredAuths, authBlocks };
 }
 
 export async function fetchAlchemyChain(
@@ -249,15 +267,21 @@ export async function fetchAlchemyChain(
       onNote?.(`silent txs skipped: ${String((e as Error).message).slice(0, 120)}`);
     }
   }
-  // Elsewhere the nonce tells us how many are missing and between which blocks; finding them needs trace_filter,
-  // which Alchemy caps at 100 blocks, so it is off by default (too costly per wallet).
-  if (process.env.DEEP_SCAN === '1' && txs.length < signedCount) {
+  let sponsoredAuths = 0;
+  // Elsewhere the nonce says how many are missing and between which blocks: bisect it to find each one.
+  if (txs.length < signedCount) {
     try {
-      const found = await fillNonceGaps(slug, me, startBlock, endBlock, n0, n1, known, (n) => onNote?.(`finding ${signedCount - txs.length - n} silent txs`));
-      if (found.length) {
-        const blockTs = await blockTimes(slug, [...new Set(found.map((f) => f.block))]);
-        const ts = new Map(found.map((f) => [f.hash, blockTs.get(f.block) ?? start]));
-        txs.push(...(await readTxs(slug, cfg, me, found.map((f) => f.hash), ts, known)));
+      onNote?.(`finding ${signedCount - txs.length} silent txs`);
+      const { hashes: found, complete, sponsoredAuths: sa, authBlocks } = await fillNonceGaps(slug, me, startBlock, endBlock, n0, n1, known, (k) => onNote?.(`silent txs found ${k}`));
+      if (complete && sa) {
+        sponsoredAuths = sa;
+        onNote?.(`${sa} nonce(s) used by sponsored 7702 authorizations (block ${authBlocks.join(', ')})`);
+      }
+      const seen = new Set(txs.map((t) => t.hash.toLowerCase()));
+      const fresh = found.filter((f) => !seen.has(f.hash));
+      if (fresh.length) {
+        const ts = new Map(fresh.map((f) => [f.hash, f.ts]));
+        txs.push(...(await readTxs(slug, cfg, me, fresh.map((f) => f.hash), ts, known)));
       }
     } catch (e) {
       onNote?.(`silent txs skipped: ${String((e as Error).message).slice(0, 160)}`);
@@ -296,6 +320,6 @@ export async function fetchAlchemyChain(
   txs.sort((a, b) => a.ts - b.ts);
   // The nonce counts 7702 authorizations too; they aren't transactions, so take them back out.
   const authNonces = [...known.values()].filter((b) => b === -1).length;
-  const sent = Math.max(txs.length, signedCount - authNonces);
+  const sent = Math.max(txs.length, signedCount - authNonces - sponsoredAuths);
   return { chain: cfg.key, signedCount: sent, txs, moves, source: 'Alchemy', partial: txs.length < sent };
 }

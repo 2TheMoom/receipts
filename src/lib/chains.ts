@@ -36,7 +36,7 @@ export const CHAINS: ChainConfig[] = [
   { key: 'bnb', id: 56, label: 'BNB Chain', native: 'BNB', priceId: 'coingecko:binancecoin', explorer: 'https://bscscan.com/tx/', source: A('bnb-mainnet') },
   { key: 'avalanche', id: 43114, label: 'Avalanche', native: 'AVAX', priceId: 'coingecko:avalanche-2', explorer: 'https://snowtrace.io/tx/', source: A('avax-mainnet') },
   { key: 'monad', id: 143, label: 'Monad', native: 'MON', priceId: 'coingecko:monad', explorer: 'https://monadscan.com/tx/', source: A('monad-mainnet') },
-  { key: 'arc', id: 5042, label: 'Arc', native: 'USDC', priceId: 'coingecko:usd-coin', explorer: BLOCKSCAN, source: A('arc-mainnet') },
+  { key: 'arc', id: 5042, label: 'Arc', native: 'USDC', priceId: 'coingecko:usd-coin', explorer: BLOCKSCAN, source: { kind: 'blockscout', base: 'https://arc.blockscout.com', fallback: 'arc-mainnet' } },
   { key: 'berachain', id: 80094, label: 'Berachain', native: 'BERA', priceId: 'coingecko:berachain-bera', explorer: 'https://berascan.com/tx/', source: A('berachain-mainnet') },
   { key: 'celo', id: 42220, label: 'Celo', native: 'CELO', priceId: 'coingecko:celo', explorer: 'https://celoscan.io/tx/', source: A('celo-mainnet') },
   { key: 'sonic', id: 146, label: 'Sonic', native: 'S', priceId: 'coingecko:sonic-3', explorer: 'https://sonicscan.org/tx/', source: { kind: 'etherscan' } },
