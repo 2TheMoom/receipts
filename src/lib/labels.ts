@@ -17,6 +17,7 @@ const CURATED: Record<string, Label & { chain?: ChainKey }> = {
   '0x1231deb6f5749ef6ce6943a275a1d3e7486f4eae': { name: 'LI.FI', kind: 'Bridge', source: 'curated' },
   '0x89c6340b1a1f4b25d36cd8b063d49045caf3f818': { name: 'LI.FI', kind: 'Bridge', source: 'curated (Permit2Proxy)' },
   '0x3a23f943181408eac424116af7b7790c94cb97a5': { name: 'Bungee', kind: 'Bridge', source: 'curated' },
+  '0x8431060c8e72793afada261e9dd0ab950e80894f': { name: 'PAAL AI', kind: 'Other', source: 'curated (StakingPool, token() = PAAL)', chain: 'ethereum' },
   '0xef4fb24ad0916217251f553c0596f8edc630eb66': { name: 'deBridge', kind: 'Bridge', source: 'curated' },
   '0x111111125421ca6dc452d289314280a0f8842a65': { name: '1inch', kind: 'DEX', source: 'curated' },
   '0x1111111254eeb25477b68fb85ed929f73a960582': { name: '1inch', kind: 'DEX', source: 'curated' },
