@@ -2,7 +2,7 @@ import { fetchJson, throttled } from '../http.ts';
 import type { ChainConfig } from '../chains.ts';
 import type { ChainData, Tx, TokenMove } from '../types.ts';
 import type { RawLog } from '../events.ts';
-import { acquireSlot, kvOnce } from '../kv.ts';
+import { acquireSlot, kvGet, kvOnce, kvSet } from '../kv.ts';
 
 const ZERO = '0x0000000000000000000000000000000000000000';
 
@@ -194,6 +194,33 @@ export async function explorerLogsForTx(cfg: ChainConfig, block: number, hash: s
     const r = await call(cfg, { module: 'logs', action: 'getLogs', fromBlock: block, toBlock: block, topic0 }).catch(() => null);
     for (const l of Array.isArray(r?.result) ? r.result : []) {
       if (String(l.transactionHash).toLowerCase() === hash.toLowerCase()) out.push({ address: String(l.address).toLowerCase(), topics: l.topics, data: l.data });
+    }
+  }
+  return out;
+}
+
+/**
+ * Who deployed each contract (lowercase address -> creator), from the explorer's contract-creation index,
+ * up to 5 addresses per call. Cached for good: a contract's deployer never changes ('' = unknown).
+ */
+export async function contractCreators(cfg: ChainConfig, addrs: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const todo: string[] = [];
+  for (const a of addrs) {
+    const hit = await kvGet<{ c: string }>(`creator:${cfg.key}:${a}`);
+    if (hit) out.set(a, hit.c);
+    else todo.push(a);
+  }
+  if (cfg.source.kind !== 'etherscan' && cfg.source.kind !== 'blockscout') return out;
+  for (let i = 0; i < todo.length; i += 5) {
+    const chunk = todo.slice(i, i + 5);
+    const r = await call(cfg, { module: 'contract', action: 'getcontractcreation', contractaddresses: chunk.join(',') }).catch(() => null);
+    if (!Array.isArray(r?.result)) continue; // unsupported or busy: leave uncached, try again next scan
+    const found = new Map<string, string>(r.result.map((x: any) => [String(x.contractAddress).toLowerCase(), String(x.contractCreator ?? '').toLowerCase()]));
+    for (const a of chunk) {
+      const c = found.get(a) ?? '';
+      out.set(a, c);
+      await kvSet(`creator:${cfg.key}:${a}`, { c }, 60 * 60 * 24 * 365);
     }
   }
   return out;

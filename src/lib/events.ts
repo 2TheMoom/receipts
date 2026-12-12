@@ -45,7 +45,8 @@ export function appFromIntegrator(integrator: string): string {
   if (!i) return 'LI.FI';
   if (i.startsWith('jumper')) return 'Jumper';
   // Integrator keys of other front ends that route through LI.FI.
-  const KNOWN: Record<string, string> = { _arbitrum: 'Arbitrum Bridge' }; // bridge.arbitrum.io's LI.FI routes
+  // _arbitrum: INTEGRATOR_ID in OffchainLabs/arbitrum-token-bridge (api/crosschain-transfers/lifi.ts), the official bridge UI.
+  const KNOWN: Record<string, string> = { _arbitrum: 'Arbitrum Bridge' };
   if (KNOWN[i]) return KNOWN[i];
   return `LI.FI (${integrator.trim()})`;
 }

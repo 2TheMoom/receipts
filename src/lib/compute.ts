@@ -3,6 +3,7 @@ import { labelFor, curated, SELECTORS, type Label } from './labels.ts';
 import { STABLES, type Prices } from './prices.ts';
 import { VEDA_UNRESOLVED } from './onchain-names.ts';
 import { mapLimit } from './http.ts';
+import { contractCreators } from './sources/explorer.ts';
 import type { ChainData, ChainKey, ReceiptData, Tx, TokenMove } from './types.ts';
 
 
@@ -72,6 +73,21 @@ export async function compute(
     // Plain sends go to people, not apps: only label them when the address is a known bridge deposit address.
     labels.set(k, v.plain ? curated(v.chain, v.addr) : await labelFor(v.chain, v.addr));
   });
+  // A wallet's own contracts aren't apps it used. For the most-called contracts we only know by raw name (or not at
+  // all), ask the explorer who deployed them; one call covers 5 and the answer is cached for good.
+  const me0 = address.toLowerCase();
+  const suspects = ranked
+    .filter(([k, v]) => !tokenSet.has(k) && !v.plain && v.addr !== me0)
+    .filter(([k]) => { const l = labels.get(k); return !l || (l.kind === 'Other' && l.source.startsWith('name:')); })
+    .slice(0, 10);
+  const byChainSuspects = new Map<ChainKey, string[]>();
+  for (const [, v] of suspects) byChainSuspects.set(v.chain, [...(byChainSuspects.get(v.chain) ?? []), v.addr]);
+  await Promise.all(
+    [...byChainSuspects.entries()].map(async ([chain, addrs]) => {
+      const creators = await contractCreators(chainByKey(chain), addrs).catch(() => new Map<string, string>());
+      for (const a of addrs) if (creators.get(a) === me0) labels.set(`${chain}:${a}`, { name: 'Your own contract', kind: 'Wallet', source: 'deployed by this wallet' });
+    })
+  );
   // Veda withdrawal queues / proxy tellers don't say which vault they serve: credit the vault app this wallet used most.
   const vedaUse = new Map<string, number>();
   for (const t of txs) {
@@ -216,7 +232,7 @@ export async function compute(
   const asGas = (x?: { t: Tx; usd: number }) => (x ? { usd: x.usd, chain: x.t.chain, date: fmtDate(x.t.ts), hash: x.t.hash } : null);
 
   // ---- 04 dapps / 05 bridges ----
-  const appCounts = new Map<string, { name: string; kind: string; count: number; chains: Set<ChainKey> }>();
+  const appCounts = new Map<string, { name: string; kind: string; count: number; chains: Set<ChainKey>; by: Map<string, number> }>();
   let unnamedTxs = 0;
   for (const t of txs) {
     const l = appOf(t);
@@ -227,13 +243,21 @@ export async function compute(
       unnamedTxs++;
       continue;
     }
-    const e = appCounts.get(l.name) ?? { name: l.name, kind: l.kind, count: 0, chains: new Set<ChainKey>() };
+    const e = appCounts.get(l.name) ?? { name: l.name, kind: l.kind, count: 0, chains: new Set<ChainKey>(), by: new Map<string, number>() };
     e.count++;
     e.chains.add(t.chain);
+    e.by.set(`${t.chain}:${t.to}`, (e.by.get(`${t.chain}:${t.to}`) ?? 0) + 1);
     appCounts.set(l.name, e);
   }
   const rankedApps = [...appCounts.values()].sort((a, b) => b.count - a.count);
-  const dapps = rankedApps.slice(0, 5).map((a) => ({ name: a.name, kind: a.kind, count: a.count, chains: [...a.chains] }));
+  // Each app's most-called contract, so a "wrong name" report says exactly which contract to check.
+  const topContract = (by: Map<string, number>) => {
+    const [k] = [...by.entries()].sort((x, y) => y[1] - x[1])[0] ?? [];
+    if (!k) return undefined;
+    const [chain, addr] = k.split(':') as [ChainKey, string];
+    return { chain, addr };
+  };
+  const dapps = rankedApps.slice(0, 5).map((a) => ({ name: a.name, kind: a.kind, count: a.count, chains: [...a.chains], contract: topContract(a.by) }));
   const rest = rankedApps.slice(5);
 
   const valueUsdOfTx = (t: Tx) => {

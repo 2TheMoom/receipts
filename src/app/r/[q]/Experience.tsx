@@ -10,6 +10,22 @@ type ChainState = { status: 'waiting' | 'reading' | 'done' | 'failed'; count?: n
 const NETWORKS = EVM_CHAINS.length;
 const RED = '#B3261E';
 const INK = '#1B1B19';
+
+/** Pre-filled GitHub issue for a wrong app name. Lists the apps and their contracts only, never the wallet. */
+function wrongNameUrl(dapps: ReceiptData['dapps']): string {
+  const lines = dapps.map((a, i) => `${i + 1}. ${a.name}${a.contract ? ` (${CHAIN_LABEL[a.contract.chain] ?? a.contract.chain} ${a.contract.addr})` : ''}`);
+  const body = [
+    'Receipts showed these app names. Which one is wrong, and what should it be called?',
+    '',
+    ...lines,
+    '',
+    'Wrong one: ',
+    'Should be: ',
+    'Source (site, docs or explorer link): '
+  ].join('\n');
+  const q = new URLSearchParams({ title: 'Wrong app name', labels: 'wrong-name', body });
+  return `https://github.com/2TheMoom/receipts/issues/new?${q}`;
+}
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
 export function Experience({ q }: { q: string }) {
@@ -389,6 +405,9 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
         </div>
       ))}
       {d.otherDapps.txs > 0 && <span className="muted">+ {d.otherDapps.count} others and unnamed contracts, {int(d.otherDapps.txs)} txs</span>}
+      {d.dapps.length > 0 && (
+        <a className="chip sm" style={{ alignSelf: 'flex-start' }} href={wrongNameUrl(d.dapps)} target="_blank" rel="noreferrer">Wrong name? Tell us</a>
+      )}
     </>,
     <>
       <span className="kicker" style={{ fontSize: 11 }}>TOP 5 BRIDGES · TRIPS · MOVED</span>

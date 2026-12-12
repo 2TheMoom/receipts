@@ -32,6 +32,8 @@ const CURATED: Record<string, Label & { chain?: ChainKey }> = {
   '0x41c914ee0c7e1a5edcd0295623e6dc557b5abf3c': { name: 'Velodrome', kind: 'DEX', source: 'curated (Voter)', chain: 'optimism' },
   '0x9d4736ec60715e71afe72973f7885dcbc21ea99b': { name: 'Velodrome', kind: 'DEX', source: 'curated (RewardsDistributor)', chain: 'optimism' },
   '0xfaf8fd17d9840595845582fcb047df13f006787d': { name: 'Velodrome', kind: 'DEX', source: 'curated (VotingEscrow)', chain: 'optimism' },
+  // Hyperliquid's deposit bridge (contract "Bridge2"): sending USDC here on Arbitrum moves it onto HyperCore.
+  '0x2df1c51e09aecf9cacb7bc98cb1742757f163df7': { name: 'Hyperliquid', kind: 'Bridge', source: 'curated (Bridge2)', chain: 'arbitrum' },
   '0x4c749d097832de2fecc989ce18fdc5f1bd76700c': { name: 'Xai', kind: 'Staking', source: 'curated (esXai)', chain: 'arbitrum' },
   '0xf9e08660223e2dbb1c0b28c82942ab6b5e38b8e5': { name: 'Xai', kind: 'Staking', source: 'curated (PoolFactory)', chain: 'arbitrum' },
   '0x00000000000000adc04c56bf30ac9d3c0aaf14dc': { name: 'OpenSea', kind: 'NFT', source: 'curated' },

@@ -77,7 +77,7 @@ export interface ReceiptData {
     priciest: { usd: number; chain: ChainKey; date: string; hash: string } | null;
     cheapest: { usd: number; chain: ChainKey; date: string; hash: string } | null;
   };
-  dapps: { name: string; kind: string; count: number; chains: ChainKey[] }[];
+  dapps: { name: string; kind: string; count: number; chains: ChainKey[]; contract?: { chain: ChainKey; addr: string } }[];
   otherDapps: { count: number; txs: number };
   bridges: { name: string; trips: number; usd: number }[];
   bridgeTotals: { trips: number; usd: number };
