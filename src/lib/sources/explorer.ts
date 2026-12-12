@@ -65,8 +65,10 @@ async function listAll(cfg: ChainConfig, action: string, address: string, startb
   const rows: any[] = [];
   const seen = new Set<string>();
   let from = startblock;
+  // Time cap per list too: spam-heavy token lists can take 30s per page (vitalik.eth's on Optimism).
+  const listEnd = Date.now() + (action === 'txlist' ? 90_000 : 45_000);
   for (let guard = 0; ; guard++) {
-    if (guard === (MAX_PAGES[action] ?? 5) || (guard > 0 && Date.now() > stopAt)) {
+    if (guard === (MAX_PAGES[action] ?? 5) || (guard > 0 && (Date.now() > stopAt || Date.now() > listEnd))) {
       if (cut) cut.truncated = true;
       break;
     }

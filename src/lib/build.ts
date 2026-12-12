@@ -40,7 +40,8 @@ export async function resolveInput(input: string): Promise<{ address: string; na
 }
 
 const SOFT_DEADLINE_MS = 200_000; // readers stop fetching detail
-const HARD_DEADLINE_MS = 245_000; // a chain still running is dropped (pricing + naming need the rest of the 300s)
+const HARD_DEADLINE_MS = 245_000;
+const NAMING_DEADLINE_MS = 275_000; // contract naming stops looking things up, so the receipt prints well before 300s // a chain still running is dropped (pricing + naming need the rest of the 300s)
 const TTL = 60 * 60 * 6; // 6 hours: a year of history barely moves; ?fresh=1 forces a rescan
 const LAST_TTL = 60 * 60 * 24 * 60; // "last printed" copy for share cards: 60 days
 const readCache = (address: string) => kvGet<ReceiptData>(`receipt:v2:${address.toLowerCase()}`);
@@ -160,7 +161,8 @@ async function scanEvm(address: string, name: string | null, onProgress: (p: Pro
   onProgress({ type: 'step', label: 'pricing gas' });
   const prices = await loadPrices(PERIOD_START, results.map((d) => d.chain));
   const data = await compute(address, name, results, failed, prices, hyperliquid, CHAINS.length, { from: PERIOD_START, to: PERIOD_END }, (label) =>
-    onProgress({ type: 'step', label })
+    onProgress({ type: 'step', label }),
+    t0 + NAMING_DEADLINE_MS
   );
   // A chain that failed is retried sooner: cache for 15 minutes instead of 6 hours.
   if (!failed.length) await writeCache(data);

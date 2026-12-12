@@ -67,6 +67,8 @@ const PATTERNS: [RegExp, string, Kind][] = [
   // Raw names of proxies arrive as "<Proxy> <Implementation>", so these match the last word.
   [/(^|\s)SingleOwnerMSCA$/i, 'Smart account', 'Wallet'], // Circle's modular smart account
   [/cctp/i, 'Circle CCTP', 'Bridge'], // e.g. CctpExtension (batched depositForBurn)
+  [/feejuiceportal/i, 'Aztec', 'Bridge'], // Aztec's L1 portal that moves fee juice onto Aztec
+  [/(^|\s)(Pull|Push)Split(Factory)?$/, 'Splits', 'Other'], // Splits v2 (0xSplits)
   [/wrappedtokengateway/i, 'Aave', 'Lending'], // Aave's ETH gateway
   [/(^|\s)MetaSwap$/, 'MetaMask Swaps', 'DEX'],
   [/(^|\s)MetaBridge$/, 'MetaMask Bridge', 'Bridge'],

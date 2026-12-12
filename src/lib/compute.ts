@@ -1,6 +1,6 @@
 import { chainByKey } from './chains.ts';
 import { labelFor, curated, SELECTORS, type Label } from './labels.ts';
-import { STABLES, type Prices } from './prices.ts';
+import { STABLES, knownTokenPrices, type Prices } from './prices.ts';
 import { VEDA_UNRESOLVED } from './onchain-names.ts';
 import { mapLimit } from './http.ts';
 import { contractCreators } from './sources/explorer.ts';
@@ -29,8 +29,10 @@ export async function compute(
   hyperliquid: ReceiptData['hyperliquid'],
   chainsScanned: number,
   period: { from: number; to: number },
-  onStep?: (s: string) => void
+  onStep?: (s: string) => void,
+  stopAt = Infinity // past this, contracts are named from what's already known (curated or cached), no new lookups
 ): Promise<ReceiptData> {
+  const late = () => Date.now() > stopAt;
   const txs: Tx[] = chains.flatMap((c) => c.txs).sort((a, b) => a.ts - b.ts);
   const moves: TokenMove[] = chains.flatMap((c) => c.moves);
   const movesByHash = new Map<string, TokenMove[]>();
@@ -71,7 +73,7 @@ export async function compute(
       return;
     }
     // Plain sends go to people, not apps: only label them when the address is a known bridge deposit address.
-    labels.set(k, v.plain ? curated(v.chain, v.addr) : await labelFor(v.chain, v.addr));
+    labels.set(k, v.plain || late() ? curated(v.chain, v.addr) : await labelFor(v.chain, v.addr));
   });
   // A wallet's own contracts aren't apps it used. For the most-called contracts we only know by raw name (or not at
   // all), ask the explorer who deployed them; one call covers 5 and the answer is cached for good.
@@ -84,7 +86,7 @@ export async function compute(
   for (const [, v] of suspects) byChainSuspects.set(v.chain, [...(byChainSuspects.get(v.chain) ?? []), v.addr]);
   await Promise.all(
     [...byChainSuspects.entries()].map(async ([chain, addrs]) => {
-      const creators = await contractCreators(chainByKey(chain), addrs).catch(() => new Map<string, string>());
+      const creators = late() ? new Map<string, string>() : await contractCreators(chainByKey(chain), addrs).catch(() => new Map<string, string>());
       for (const a of addrs) if (creators.get(a) === me0) labels.set(`${chain}:${a}`, { name: 'Your own contract', kind: 'Wallet', source: 'deployed by this wallet' });
     })
   );
@@ -116,7 +118,7 @@ export async function compute(
   const cpLabels = new Map<string, Label | null>();
   await mapLimit([...cpFreq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 80), 4, async ([k]) => {
     const [chain, addr] = k.split(':') as [ChainKey, string];
-    cpLabels.set(k, labels.get(k) ?? (await labelFor(chain, addr)));
+    cpLabels.set(k, labels.get(k) ?? (late() ? curated(chain, addr) : await labelFor(chain, addr)));
   });
   const effective = new Map<string, Label>();
   for (const t of opaque) {
@@ -260,13 +262,19 @@ export async function compute(
   const dapps = rankedApps.slice(0, 5).map((a) => ({ name: a.name, kind: a.kind, count: a.count, chains: [...a.chains], contract: topContract(a.by) }));
   const rest = rankedApps.slice(5);
 
+  // Only the real contracts count: spam tokens reuse "USDT" / "WETH" symbols (see knownTokenPrices).
+  const symOf = (m: TokenMove) => m.symbol.toUpperCase();
+  const verified = await knownTokenPrices(moves.filter((m) => m.kind === 'erc20' && m.token !== 'native' && (STABLES.has(symOf(m)) || symOf(m) === 'WETH' || symOf(m) === 'ETH')));
+  const priceOf = (m: TokenMove) => verified.get(`${m.chain}:${m.token.toLowerCase()}`) ?? 0;
+  const isStable = (m: TokenMove) => STABLES.has(symOf(m)) && (m.chain === 'solana' || (priceOf(m) > 0.9 && priceOf(m) < 1.1));
+  const isWeth = (m: TokenMove) => (symOf(m) === 'WETH' || symOf(m) === 'ETH') && m.chain !== 'solana' && priceOf(m) > 100;
+
   const valueUsdOfTx = (t: Tx) => {
     let usd = weiToUsd(t.valueWei, t.chain, t.ts);
     for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
       if (m.dir !== 'out' || m.kind !== 'erc20' || m.token === 'native') continue;
-      const sym = m.symbol.toUpperCase();
-      if (STABLES.has(sym)) usd += m.amount;
-      else if (sym === 'WETH' || sym === 'ETH') usd += m.amount * prices.eth(t.ts);
+      if (isStable(m)) usd += m.amount;
+      else if (isWeth(m)) usd += m.amount * prices.eth(t.ts);
     }
     return usd;
   };
@@ -320,7 +328,7 @@ export async function compute(
     const candidates: { usd: number; label: string }[] = [];
     if (nat > 0) candidates.push({ usd: nat * prices.usd(t.chain, t.ts), label: `${fmtAmt(nat)} ${nativeOf(t.chain)}` });
     for (const m of movesByHash.get(`${t.chain}:${t.hash}`) ?? []) {
-      if (m.dir === 'out' && m.kind === 'erc20' && STABLES.has(m.symbol.toUpperCase())) candidates.push({ usd: m.amount, label: `${fmtAmt(m.amount)} ${m.symbol}` });
+      if (m.dir === 'out' && m.kind === 'erc20' && isStable(m)) candidates.push({ usd: m.amount, label: `${fmtAmt(m.amount)} ${m.symbol}` });
     }
     for (const c of candidates) {
       if (!big || c.usd > big.usd) {

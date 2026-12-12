@@ -21,7 +21,7 @@ async function upstash(cmd: unknown[]): Promise<any> {
  * Values that never change (block numbers, contract names, deployers) are kept in this instance's memory once read,
  * so a warm server doesn't re-read them from Upstash on every scan. Receipts are not: they must stay fresh.
  */
-const STABLE = /^(name|tsblock|startblock|creator):/;
+const STABLE = /^(name|tsblock|startblock|creator|tokprice):/;
 const MEMO_MS = 30 * 60 * 1000;
 
 export async function kvGet<T>(key: string): Promise<T | null> {

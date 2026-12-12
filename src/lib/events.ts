@@ -48,6 +48,10 @@ export function appFromIntegrator(integrator: string): string {
   // _arbitrum: INTEGRATOR_ID in OffchainLabs/arbitrum-token-bridge (api/crosschain-transfers/lifi.ts), the official bridge UI.
   const KNOWN: Record<string, string> = { _arbitrum: 'Arbitrum Bridge' };
   if (KNOWN[i]) return KNOWN[i];
+  if (i.startsWith('ambire')) return 'Ambire'; // ambire-extension-prod, ambire-wallet...
+  // A key that is already an app name ("Superfluid") is shown as one; codes like "_arbitrum" or "x-prod-2" are not.
+  const raw = integrator.trim();
+  if (/^[A-Za-z][A-Za-z0-9 .]{2,30}$/.test(raw) && !/\b(prod|dev|test|staging)\b/i.test(raw)) return raw[0].toUpperCase() + raw.slice(1);
   return `LI.FI (${integrator.trim()})`;
 }
 
