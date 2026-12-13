@@ -9,7 +9,7 @@ import { kvAddFloat, kvGetMany, kvIncr } from './kv.ts';
  */
 const SCANS_PER_IP_HOUR = Number(process.env.SCANS_PER_IP_HOUR ?? 6);
 const SCANS_PER_HOUR = Number(process.env.SCANS_PER_HOUR ?? 200);
-const MAX_CONCURRENT = Number(process.env.MAX_CONCURRENT_SCANS ?? 3);
+const MAX_CONCURRENT = Number(process.env.MAX_CONCURRENT_SCANS ?? 5);
 let running = 0;
 
 export function clientIp(req: Request): string {
@@ -59,6 +59,8 @@ export async function admitScan(ip: string): Promise<() => void> {
   const left = await cpuBudgetLeft();
   if (left.day <= 0 || left.month <= 0)
     throw new LimitError("Today's paper roll is used up. Receipts already printed still open; new ones print again tomorrow (UTC).");
+  // Checked first: a refusal here must not use up the visitor's or the site's hourly scans.
+  if (running >= MAX_CONCURRENT) throw new LimitError('The printer is busy right now. Try again in a minute.');
   const hour = Math.floor(Date.now() / 3_600_000);
   const [perIp, global] = await Promise.all([kvIncr(`rl:ip:${ip}:${hour}`, 3700), kvIncr(`rl:all:${hour}`, 3700)]);
   if (perIp > SCANS_PER_IP_HOUR) throw new LimitError('You have printed a lot of new receipts this hour. Try again in a bit; receipts already printed still open instantly.');
