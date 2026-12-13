@@ -35,6 +35,7 @@ export function Experience({ q }: { q: string }) {
   const [stepLabel, setStepLabel] = useState<string | null>(null);
   const [data, setData] = useState<ReceiptData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false); // refused or out of time under load: not a fault in the wallet
   const [step, setStep] = useState(0);
   const started = useRef(false);
 
@@ -48,6 +49,7 @@ export function Experience({ q }: { q: string }) {
         const reader = res.body!.getReader();
         const dec = new TextDecoder();
         let buf = '';
+        let gotEnd = false;
         for (;;) {
           const { value, done } = await reader.read();
           if (done) break;
@@ -57,19 +59,30 @@ export function Experience({ q }: { q: string }) {
             const line = buf.slice(0, nl);
             buf = buf.slice(nl + 1);
             if (!line.trim()) continue;
-            const msg = JSON.parse(line) as Progress | { type: 'result'; data: ReceiptData } | { type: 'error'; message: string };
+            const msg = JSON.parse(line) as Progress | { type: 'result'; data: ReceiptData } | { type: 'error'; message: string; limited?: boolean };
             if (msg.type === 'resolve') setResolved({ address: msg.address, name: msg.name });
             else if (msg.type === 'chain') setChains((s) => ({ ...s, [msg.chain]: { status: msg.status, count: msg.count ?? s[msg.chain]?.count, note: msg.note } }));
             else if (msg.type === 'step') setStepLabel(msg.label);
             else if (msg.type === 'result') {
               setData(msg.data);
+              gotEnd = true;
               setPhase('printing');
               setStep(0);
-            } else if (msg.type === 'error') setError(msg.message);
+            } else if (msg.type === 'error') {
+              setBusy(!!msg.limited);
+              setError(msg.message);
+              gotEnd = true;
+            }
           }
         }
-      } catch (e) {
-        setError((e as Error).message);
+        // The stream ended with neither a receipt nor an error: the server was cut off.
+        if (!gotEnd) {
+          setBusy(true);
+          setError('The printer was cut off mid-print, usually because it is very busy. Try again in a few minutes.');
+        }
+      } catch {
+        setBusy(true);
+        setError('Lost the connection to the printer. Check your signal and try again.');
       }
     })();
   }, [q]);
@@ -84,7 +97,7 @@ export function Experience({ q }: { q: string }) {
   let counterLabel = 'STATUS';
   let counter = 'READING';
   let buttonLabel = 'READING…';
-  if (error) { counter = 'JAMMED'; buttonLabel = 'TRY AGAIN'; }
+  if (error) { counter = busy ? 'BUSY' : 'JAMMED'; buttonLabel = 'TRY AGAIN'; }
   else if (data) {
     counterLabel = step === 9 ? 'STATUS' : 'LINE';
     counter = step === 9 ? 'PRINTED' : `${pad2(step)} / 08`;
@@ -138,8 +151,8 @@ export function Experience({ q }: { q: string }) {
                 })()}
                 <div className="dash" style={{ marginTop: 2 }} />
                 <div className="spot">
-                  <span className="kicker">{error ? 'PAPER JAM' : 'WARMING UP'}</span>
-                  <span className="big" style={{ fontSize: 30 }}>{error ? 'Could not print.' : stepLabel ? 'Adding it up…' : 'Reading the chain…'}</span>
+                  <span className="kicker">{error ? (busy ? 'PRINTER BUSY' : 'PAPER JAM') : 'WARMING UP'}</span>
+                  <span className="big" style={{ fontSize: 30 }}>{error ? (busy ? 'Not just yet.' : 'Could not print.') : stepLabel ? 'Adding it up…' : 'Reading the chain…'}</span>
                   <span style={{ lineHeight: 1.6 }}>{error ?? (stepLabel ? `Now ${stepLabel}.` : isSolana ? 'Reading every Solana transaction you signed in 2026.' : `Checking ${NETWORKS} networks and Hyperliquid for everything you signed in 2026. Busy wallets take a minute or two.`)}</span>
                 </div>
               </>
@@ -164,7 +177,7 @@ export function Experience({ q }: { q: string }) {
           <div className="slot" style={{ height: 10, margin: '0 4px' }} />
           <div className="printer-row">
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span className={`led${!data && !error ? ' blink' : ''}`} style={{ background: error ? RED : step === 9 ? 'var(--green)' : 'var(--amber)' }} />
+              <span className={`led${!data && !error ? ' blink' : ''}`} style={{ background: error && !busy ? RED : error ? 'var(--amber)' : step === 9 ? 'var(--green)' : 'var(--amber)' }} />
               <span style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
                 <span className="counter-label">{counterLabel}</span>
                 <span className="counter">{counter}</span>

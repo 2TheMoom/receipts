@@ -64,7 +64,8 @@ async function resolveSns(name: string): Promise<string> {
 }
 export const resolveSolana = (q: string) => (SOLANA_ADDRESS.test(q) ? Promise.resolve(q) : resolveSns(q));
 
-export async function fetchSolana(address: string, start: number, end: number, onNote?: (n: string) => void): Promise<ChainData> {
+export async function fetchSolana(address: string, start: number, end: number, onNote?: (n: string) => void, stopAt = Infinity): Promise<ChainData> {
+  const late = () => Date.now() > stopAt;
   // 1) every signature touching the address in the period (newest first, 1,000 per page)
   const sigs: { signature: string; blockTime: number; err: unknown }[] = [];
   let before: string | undefined;
@@ -77,6 +78,7 @@ export async function fetchSolana(address: string, start: number, end: number, o
     before = page[page.length - 1].signature;
     if (page[page.length - 1].blockTime < start || page.length < 1000) break;
     onNote?.(`${sigs.length} signatures`);
+    if (late()) break;
   }
   const CAP = 6000;
   const toRead = sigs.slice(0, CAP);
@@ -88,7 +90,10 @@ export async function fetchSolana(address: string, start: number, end: number, o
   const chunks: (typeof toRead)[] = [];
   for (let i = 0; i < toRead.length; i += 40) chunks.push(toRead.slice(i, i + 40));
   let done = 0;
+  let read = 0;
   await mapLimit(chunks, 4, async (chunk) => {
+    if (late()) return; // out of time: the count is scaled from what was read
+    read += chunk.length;
     const res: any = await rpc(
       chunk.map((s, j) => ({ jsonrpc: '2.0', id: j, method: 'getTransaction', params: [s.signature, { encoding: 'jsonParsed', maxSupportedTransactionVersion: 0, commitment: 'confirmed' }] }))
     );
@@ -156,9 +161,9 @@ export async function fetchSolana(address: string, start: number, end: number, o
     if (toRead.length > 300 && done % 400 < 40) onNote?.(`txs ${done}/${toRead.length}`);
   });
   txs.sort((a, b) => a.ts - b.ts);
-  const partial = sigs.length > CAP;
-  // Signed count: exact for what we read; beyond the cap, scale by the signed share we saw.
-  const signedCount = partial ? Math.round(txs.length * (sigs.length / toRead.length)) : txs.length;
+  const partial = read < sigs.length;
+  // Signed count: exact for what we read; beyond the cap (or the deadline), scale by the signed share we saw.
+  const signedCount = partial && read ? Math.round(txs.length * (sigs.length / read)) : txs.length;
   return { chain: 'solana', signedCount, txs, moves, source: 'Alchemy (Solana)', partial };
 }
 

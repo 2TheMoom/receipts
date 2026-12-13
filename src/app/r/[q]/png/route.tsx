@@ -108,7 +108,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ q: strin
     return new Response('Could not read this name or address.', { status: 400 });
   }
   if (!found.data) return invitationCard(found.label, format);
-  const d = found.data;
+  // The card font is Latin-only; next/og fails fetching others (USDT0's symbol is "USD₮0").
+  const d: typeof found.data = JSON.parse(JSON.stringify(found.data).replace(/₮/g, 'T'));
   const lines = summaryLines(d).filter((l) => l.no !== '08');
   const who = displayName(d);
   const headers = {

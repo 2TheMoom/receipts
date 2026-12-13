@@ -1,3 +1,4 @@
+import { fetchDeadline } from './deadline.ts';
 const nextSlot = new Map<string, number>();
 const inFlight = new Map<string, number>();
 const waiters = new Map<string, (() => void)[]>();
@@ -53,10 +54,14 @@ export async function fetchJson<T = any>(
   let weight = 1;
   if (alchemy && typeof init.body === 'string' && init.body.startsWith('[')) weight = Math.max(1, (init.body.match(/"jsonrpc"/g) ?? []).length);
   let lastErr: unknown;
+  const deadline = fetchDeadline();
   for (let attempt = 0; attempt <= retries; attempt++) {
     if (alchemy) await alchemyGate(weight);
+    // Past the request's deadline, give up instead of starting (or retrying) a call that would outlive the function.
+    const left = deadline === undefined ? Infinity : deadline - Date.now();
+    if (left < 500) throw lastErr ?? new Error('out of time');
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs ?? 30000);
+    const timer = setTimeout(() => ctrl.abort(), Math.min(opts.timeoutMs ?? 30000, left));
     try {
       const res = await fetch(url, { ...init, signal: ctrl.signal, headers: { accept: 'application/json', ...(init.headers ?? {}) } });
       const text = await res.text();
@@ -77,7 +82,7 @@ export async function fetchJson<T = any>(
       return body as T;
     } catch (e) {
       lastErr = e;
-      if (attempt < retries) await new Promise((r) => setTimeout(r, 600 * 2 ** attempt));
+      if (attempt < retries) await new Promise((r) => setTimeout(r, Math.min(600 * 2 ** attempt, deadline === undefined ? Infinity : Math.max(0, deadline - Date.now()))));
     } finally {
       clearTimeout(timer);
     }

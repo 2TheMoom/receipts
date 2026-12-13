@@ -11,6 +11,7 @@ import { kvGet, kvSet } from './kv.ts';
 import { attachEvents, monthlyNonceCounts } from './rpc.ts';
 import { loadPrices } from './prices.ts';
 import { compute } from './compute.ts';
+import { settleBy, withDeadline } from './deadline.ts';
 import type { ChainData, ChainKey, Progress, ReceiptData } from './types.ts';
 
 const ethClient = () =>
@@ -39,9 +40,11 @@ export async function resolveInput(input: string): Promise<{ address: string; na
   return { address: getAddress(address), name: q.toLowerCase() };
 }
 
-const SOFT_DEADLINE_MS = 200_000; // readers stop fetching detail
-const HARD_DEADLINE_MS = 245_000;
-const NAMING_DEADLINE_MS = 275_000; // contract naming stops looking things up, so the receipt prints well before 300s // a chain still running is dropped (pricing + naming need the rest of the 300s)
+// All measured from when the request arrived (Vercel's 300s clock), not from when the scan started.
+const SOFT_DEADLINE_MS = 185_000; // readers stop fetching detail
+const HARD_DEADLINE_MS = 230_000; // a chain still running is dropped (pricing + naming need the rest)
+const NAMING_DEADLINE_MS = 245_000; // contract naming stops looking things up
+export const FETCH_DEADLINE_MS = 265_000; // no outside call runs past this (see deadline.ts), so the receipt is saved before 300s
 const TTL = 60 * 60 * 6; // 6 hours: a year of history barely moves; ?fresh=1 forces a rescan
 const LAST_TTL = 60 * 60 * 24 * 60; // "last printed" copy for share cards: 60 days
 const readCache = (address: string) => kvGet<ReceiptData>(`receipt:v2:${address.toLowerCase()}`);
@@ -65,8 +68,9 @@ export async function lastPrintedReceipt(input: string): Promise<{ data: Receipt
 export async function buildReceipt(
   input: string,
   onProgress: (p: Progress) => void = () => {},
-  opts: { fresh?: boolean; admit?: () => Promise<() => void> } = {}
+  opts: { fresh?: boolean; admit?: () => Promise<() => void>; startedAt?: number } = {}
 ): Promise<ReceiptData> {
+  const t0 = opts.startedAt ?? Date.now();
   const { address, name, solana } = await resolveInput(input);
   onProgress({ type: 'resolve', input, address, name });
   if (!opts.fresh) {
@@ -79,18 +83,17 @@ export async function buildReceipt(
   // A new scan costs RPC credits: the caller's rate limiter decides whether it may start.
   const release = opts.admit ? await opts.admit() : () => {};
   try {
-    return solana ? await buildSolana(address, name, onProgress) : await scanEvm(address, name, onProgress);
+    return await withDeadline(t0 + FETCH_DEADLINE_MS, () => (solana ? buildSolana(address, name, onProgress, t0) : scanEvm(address, name, onProgress, t0)));
   } finally {
     release();
   }
 }
 
-async function scanEvm(address: string, name: string | null, onProgress: (p: Progress) => void): Promise<ReceiptData> {
+async function scanEvm(address: string, name: string | null, onProgress: (p: Progress) => void, t0: number): Promise<ReceiptData> {
   const failed: ChainKey[] = [];
   const ALCHEMY_FALLBACK: Record<string, string> = { ethereum: 'eth-mainnet', arbitrum: 'arb-mainnet', polygon: 'polygon-mainnet' };
   // Vercel stops the function at 300s. Past the soft deadline readers stop fetching detail and return what they
   // have (counts stay exact); a chain still running at the hard deadline is dropped so the receipt always prints.
-  const t0 = Date.now();
   const stopAt = t0 + SOFT_DEADLINE_MS;
   const year = new Date(PERIOD_START * 1000).getUTCFullYear();
   const readChain = async (cfg: (typeof CHAINS)[number]): Promise<ChainData | null> => {
@@ -154,7 +157,7 @@ async function scanEvm(address: string, name: string | null, onProgress: (p: Pro
   const [ex, al, hyperliquid] = await Promise.all([
     Promise.all(explorerChains.map(readChain)),
     mapLimit(alchemyChains, 8, readChain),
-    fetchHyperCore(address, PERIOD_START, PERIOD_END).catch(() => null)
+    settleBy(fetchHyperCore(address, PERIOD_START, PERIOD_END), t0 + HARD_DEADLINE_MS, null)
   ]);
   if (hyperliquid) onProgress({ type: 'chain', chain: 'hyperliquid', status: 'done', count: hyperliquid.trades, note: 'trades' });
   const results = [...ex, ...al].filter((d): d is ChainData => !!d && d.signedCount > 0);
@@ -170,18 +173,18 @@ async function scanEvm(address: string, name: string | null, onProgress: (p: Pro
   return data;
 }
 
-async function buildSolana(address: string, name: string | null, onProgress: (p: Progress) => void): Promise<ReceiptData> {
+async function buildSolana(address: string, name: string | null, onProgress: (p: Progress) => void, t0: number): Promise<ReceiptData> {
   onProgress({ type: 'chain', chain: 'solana', status: 'reading' });
   let d: ChainData;
   try {
-    d = await fetchSolana(address, PERIOD_START, PERIOD_END, (note) => onProgress({ type: 'chain', chain: 'solana', status: 'reading', note }));
+    d = await fetchSolana(address, PERIOD_START, PERIOD_END, (note) => onProgress({ type: 'chain', chain: 'solana', status: 'reading', note }), t0 + SOFT_DEADLINE_MS);
   } catch (e) {
     onProgress({ type: 'chain', chain: 'solana', status: 'failed', note: String((e as Error).message).slice(0, 140) });
     throw e;
   }
   onProgress({ type: 'chain', chain: 'solana', status: 'done', count: d.signedCount });
   const prices = await loadPrices(PERIOD_START, ['solana']);
-  const data = await compute(address, name, d.signedCount ? [d] : [], [], prices, null, 1, { from: PERIOD_START, to: PERIOD_END }, (label) => onProgress({ type: 'step', label }));
+  const data = await compute(address, name, d.signedCount ? [d] : [], [], prices, null, 1, { from: PERIOD_START, to: PERIOD_END }, (label) => onProgress({ type: 'step', label }), t0 + NAMING_DEADLINE_MS);
   await saveReceipt(`sol:${address}`.toLowerCase(), data, TTL);
   return data;
 }

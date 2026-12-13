@@ -73,7 +73,7 @@ export async function compute(
       return;
     }
     // Plain sends go to people, not apps: only label them when the address is a known bridge deposit address.
-    labels.set(k, v.plain || late() ? curated(v.chain, v.addr) : await labelFor(v.chain, v.addr));
+    labels.set(k, v.plain || late() ? curated(v.chain, v.addr) : await labelFor(v.chain, v.addr).catch(() => curated(v.chain, v.addr)));
   });
   // A wallet's own contracts aren't apps it used. For the most-called contracts we only know by raw name (or not at
   // all), ask the explorer who deployed them; one call covers 5 and the answer is cached for good.
@@ -118,7 +118,7 @@ export async function compute(
   const cpLabels = new Map<string, Label | null>();
   await mapLimit([...cpFreq.entries()].sort((a, b) => b[1] - a[1]).slice(0, 80), 4, async ([k]) => {
     const [chain, addr] = k.split(':') as [ChainKey, string];
-    cpLabels.set(k, labels.get(k) ?? (late() ? curated(chain, addr) : await labelFor(chain, addr)));
+    cpLabels.set(k, labels.get(k) ?? (late() ? curated(chain, addr) : await labelFor(chain, addr).catch(() => curated(chain, addr))));
   });
   const effective = new Map<string, Label>();
   for (const t of opaque) {
@@ -264,7 +264,7 @@ export async function compute(
 
   // Only the real contracts count: spam tokens reuse "USDT" / "WETH" symbols (see knownTokenPrices).
   const symOf = (m: TokenMove) => m.symbol.toUpperCase();
-  const verified = await knownTokenPrices(moves.filter((m) => m.kind === 'erc20' && m.token !== 'native' && (STABLES.has(symOf(m)) || symOf(m) === 'WETH' || symOf(m) === 'ETH')));
+  const verified = await knownTokenPrices(moves.filter((m) => m.kind === 'erc20' && m.token !== 'native' && (STABLES.has(symOf(m)) || symOf(m) === 'WETH' || symOf(m) === 'ETH'))).catch(() => new Map<string, number>());
   const priceOf = (m: TokenMove) => verified.get(`${m.chain}:${m.token.toLowerCase()}`) ?? 0;
   const isStable = (m: TokenMove) => STABLES.has(symOf(m)) && (m.chain === 'solana' || (priceOf(m) > 0.9 && priceOf(m) < 1.1));
   const isWeth = (m: TokenMove) => (symOf(m) === 'WETH' || symOf(m) === 'ETH') && m.chain !== 'solana' && priceOf(m) > 100;
