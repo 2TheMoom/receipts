@@ -79,3 +79,38 @@ export async function knownTokenPrices(tokens: { chain: ChainKey; token: string 
   }
   return out;
 }
+
+/**
+ * USD price of tokens at given times (DefiLlama batchHistorical), for valuing what a bridge trip moved. Only
+ * prices DefiLlama is confident in (>= 0.9) count, so spam and thin markets stay unpriced. Key: "chain:token:ts".
+ */
+export async function tokenPricesAt(reqs: { chain: ChainKey; token: string; ts: number }[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  const wanted = reqs.filter((r) => r.chain !== 'solana' && r.token !== 'native');
+  const byCoin = new Map<string, Set<number>>();
+  for (const r of wanted) {
+    const id = `${LLAMA_CHAIN[r.chain] ?? r.chain}:${r.token.toLowerCase()}`;
+    byCoin.set(id, (byCoin.get(id) ?? new Set()).add(r.ts));
+  }
+  const ids = [...byCoin.keys()];
+  for (let i = 0; i < ids.length; i += 40) {
+    const coins = Object.fromEntries(ids.slice(i, i + 40).map((id) => [id, [...byCoin.get(id)!].slice(0, 50)]));
+    const r: any = await fetchJson(`https://coins.llama.fi/batchHistorical?coins=${encodeURIComponent(JSON.stringify(coins))}&searchWidth=600`, {}, { retries: 2 }).catch(() => null);
+    for (const [id, v] of Object.entries<any>(r?.coins ?? {})) {
+      const asked = [...(byCoin.get(id) ?? [])];
+      for (const p of v?.prices ?? []) {
+        if (!(p.confidence >= 0.9) || !(p.price > 0)) continue;
+        // Match each answer to the closest asked time.
+        const ts = asked.reduce((b, t) => (Math.abs(t - p.timestamp) < Math.abs(b - p.timestamp) ? t : b), asked[0]);
+        out.set(`${id}:${ts}`, p.price);
+      }
+    }
+  }
+  // Re-key from DefiLlama's chain names back to ours.
+  const final = new Map<string, number>();
+  for (const r of wanted) {
+    const p = out.get(`${LLAMA_CHAIN[r.chain] ?? r.chain}:${r.token.toLowerCase()}:${r.ts}`);
+    if (p) final.set(`${r.chain}:${r.token.toLowerCase()}:${r.ts}`, p);
+  }
+  return final;
+}

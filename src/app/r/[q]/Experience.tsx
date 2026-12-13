@@ -268,7 +268,7 @@ function Spotlight({ step, data: d, onTear }: { step: number; data: ReceiptData;
             <span style={{ fontWeight: 800, fontSize: 18, color: i === 0 ? RED : INK }}>{i + 1}</span>
             <span style={{ fontWeight: 700, fontSize: 15 }}>{b.name}</span>
             <span style={{ textAlign: 'right' }}>{int(b.trips)}</span>
-            <span style={{ textAlign: 'right', fontWeight: 700 }}>{usd(b.usd)}</span>
+            <span style={{ textAlign: 'right', fontWeight: 700 }}>{b.usd >= 1 ? usd(b.usd) : "-"}</span>
           </div>
         ))}
         {d.favRoute && <div className="lead" style={{ fontSize: 13 }}><span>FAV ROUTE</span><span className="dots" /><span style={{ fontWeight: 700 }}>{d.favRoute.from} → {d.favRoute.to} ×{d.favRoute.count}</span></div>}
@@ -413,7 +413,7 @@ function Torn({ data: d, q, onReprint }: { data: ReceiptData; q: string; onRepri
       <span className="kicker" style={{ fontSize: 11 }}>TOP 5 BRIDGES · TRIPS · MOVED</span>
       {d.bridges.slice(0, 5).map((b, i) => (
         <div key={b.name} className="rank-row" style={{ gridTemplateColumns: '20px minmax(0,1fr) 36px 66px' }}>
-          <span style={{ fontWeight: 800, color: i === 0 ? RED : INK }}>{i + 1}</span><span style={{ fontWeight: 700 }}>{b.name}</span><span style={{ textAlign: 'right' }}>{int(b.trips)}</span><span style={{ textAlign: 'right', fontWeight: 700 }}>{usd(b.usd)}</span>
+          <span style={{ fontWeight: 800, color: i === 0 ? RED : INK }}>{i + 1}</span><span style={{ fontWeight: 700 }}>{b.name}</span><span style={{ textAlign: 'right' }}>{int(b.trips)}</span><span style={{ textAlign: 'right', fontWeight: 700 }}>{b.usd >= 1 ? usd(b.usd) : "-"}</span>
         </div>
       ))}
       <span className="muted">{int(d.bridgeTotals.trips)} crossings{d.favRoute ? ` · fav route ${d.favRoute.from} → ${d.favRoute.to} ×${d.favRoute.count}` : ''}</span>

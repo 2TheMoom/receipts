@@ -1,6 +1,6 @@
 import { chainByKey } from './chains.ts';
 import { labelFor, curated, SELECTORS, type Label } from './labels.ts';
-import { STABLES, knownTokenPrices, type Prices } from './prices.ts';
+import { STABLES, knownTokenPrices, tokenPricesAt, type Prices } from './prices.ts';
 import { VEDA_UNRESOLVED } from './onchain-names.ts';
 import { mapLimit } from './http.ts';
 import { contractCreators } from './sources/explorer.ts';
@@ -279,21 +279,36 @@ export async function compute(
     return usd;
   };
   const bridgeTxs = txs.filter((t) => t.ok && bridgeOf(t));
+  // Bridges often carry other tokens (OP, ARB...): price those at the time of the trip, where DefiLlama is confident.
+  const otherOut = (t: Tx) => (movesByHash.get(`${t.chain}:${t.hash}`) ?? []).filter((m) => m.dir === 'out' && m.kind === 'erc20' && m.token !== 'native' && !isStable(m) && !isWeth(m));
+  const tripPrices = late() ? new Map<string, number>() : await tokenPricesAt(bridgeTxs.slice(0, 400).flatMap((t) => otherOut(t).map((m) => ({ chain: m.chain, token: m.token, ts: t.ts })))).catch(() => new Map<string, number>());
+  const bridgeValue = (t: Tx) => valueUsdOfTx(t) + otherOut(t).reduce((s, m) => s + m.amount * (tripPrices.get(`${m.chain}:${m.token.toLowerCase()}:${t.ts}`) ?? 0), 0);
   const bridgeMap = new Map<string, { name: string; trips: number; usd: number }>();
   for (const t of bridgeTxs) {
     const name = bridgeOf(t)!;
     const e = bridgeMap.get(name) ?? { name, trips: 0, usd: 0 };
     e.trips++;
-    e.usd += valueUsdOfTx(t);
+    e.usd += bridgeValue(t);
     bridgeMap.set(name, e);
   }
   const bridges = [...bridgeMap.values()].sort((a, b) => b.trips - a.trips || b.usd - a.usd).slice(0, 20);
 
-  // Destination guess: the first incoming value on another chain within 30 minutes of the bridge tx.
+  // Destination guess: the same asset arriving on another chain within 30 minutes, in about the amount that left
+  // (85% to 102%, for fees). Matching on asset and amount keeps airdrop spam from posing as the destination.
   const incoming = moves.filter((m) => m.dir === 'in' && m.kind === 'erc20').sort((a, b) => a.ts - b.ts);
+  const assetOf = (sym: string) => sym.toUpperCase().replace(/^WETH$/, 'ETH').replace(/\.E$/, '').replace(/^USDBC$/, 'USDC').replace(/^(USDT0|USD₮0)$/, 'USDT');
+  const sentOf = (t: Tx) => {
+    const out = (movesByHash.get(`${t.chain}:${t.hash}`) ?? []).filter((m) => m.dir === 'out' && m.kind === 'erc20').map((m) => ({ asset: assetOf(m.symbol), amount: m.amount }));
+    const nat = Number(BigInt(t.valueWei)) / 1e18;
+    if (nat > 0) out.push({ asset: assetOf(nativeOf(t.chain)), amount: nat });
+    return out;
+  };
   const routes = new Map<string, number>();
   for (const t of bridgeTxs) {
-    const dest = incoming.find((m) => m.chain !== t.chain && m.ts >= t.ts && m.ts <= t.ts + 1800);
+    const sent = sentOf(t);
+    const dest = incoming.find(
+      (m) => m.chain !== t.chain && m.ts >= t.ts && m.ts <= t.ts + 1800 && sent.some((o) => o.asset === assetOf(m.symbol) && m.amount >= o.amount * 0.85 && m.amount <= o.amount * 1.02)
+    );
     if (!dest) continue;
     const k = `${chainByKey(t.chain).label}→${chainByKey(dest.chain).label}`;
     routes.set(k, (routes.get(k) ?? 0) + 1);
@@ -404,7 +419,7 @@ export async function compute(
     dapps,
     otherDapps: { count: rest.length, txs: rest.reduce((s, a) => s + a.count, 0) + unnamedTxs },
     bridges,
-    bridgeTotals: { trips, usd: bridgeTxs.reduce((s, t) => s + valueUsdOfTx(t), 0) },
+    bridgeTotals: { trips, usd: bridgeTxs.reduce((s, t) => s + bridgeValue(t), 0) },
     favRoute: fav ? { from: fav[0].split('→')[0], to: fav[0].split('→')[1], count: fav[1] } : null,
     rhythm: {
       months: monthCounts.map((count, i) => ({ label: MON[i], count })),
