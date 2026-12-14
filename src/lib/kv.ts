@@ -128,3 +128,13 @@ export async function acquireSlot(key: string, perSecond: number): Promise<void>
     await new Promise((r) => setTimeout(r, 1000 - (Date.now() % 1000) + 10));
   }
 }
+
+/** Keeps the newest `max` entries of a short log (newest first), for reading back when diagnosing. */
+export async function kvLog(key: string, entry: string, max: number, ttlSeconds: number): Promise<void> {
+  if (!URL_ || !TOKEN) return;
+  try {
+    await upstash(['LPUSH', `receipts:${key}`, entry]);
+    await upstash(['LTRIM', `receipts:${key}`, '0', String(max - 1)]);
+    await upstash(['EXPIRE', `receipts:${key}`, String(ttlSeconds)]);
+  } catch {}
+}
